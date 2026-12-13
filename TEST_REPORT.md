@@ -184,3 +184,16 @@ Environment: x86_64, 2 CPU cores
 Notes:
 - This is a CPU-only microbenchmark (blocked matmul + std::thread).
 - Not comparable to GPU claims. No CUDA/Vulkan hardware benchmark was run.
+
+## Phase 4/6 Groundwork Update (same day)
+
+### Additional tests
+- `test_safetensors`: 1/1 passed, 48 checks (safetensors F32 roundtrip)
+- `test_data`: 2/2 passed, 8 checks (char tokenizer roundtrip, dataloader batching)
+
+### New modules (built)
+- `runtime/safetensors.cpp` — minimal F32 safetensors writer/reader
+- `data/tokenizer.cpp` — char tokenizer + text dataloader
+
+### Total (this session)
+- All tests built and passing in this environment (CPU-only).
