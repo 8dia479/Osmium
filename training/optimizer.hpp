@@ -17,6 +17,8 @@ public:
     virtual void step() = 0;
     virtual void zero_grad() = 0;
     virtual std::string name() const = 0;
+    virtual void set_lr(float) {}
+    virtual float get_lr() const { return 0.0f; }
 };
 
 class SGDOptimizer : public Optimizer {
@@ -49,6 +51,8 @@ public:
     }
 
     std::string name() const override { return "SGD"; }
+    void set_lr(float lr) override { lr_ = lr; }
+    float get_lr() const override { return lr_; }
 
 private:
     std::vector<ParamRef> params_;
@@ -92,6 +96,8 @@ public:
     }
 
     std::string name() const override { return "AdamW"; }
+    void set_lr(float lr) override { lr_ = lr; }
+    float get_lr() const override { return lr_; }
 
 private:
     std::vector<ParamRef> params_;

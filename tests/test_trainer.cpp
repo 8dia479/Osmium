@@ -1,0 +1,105 @@
+#include "test_common.hpp"
+#include "../core/tensor.hpp"
+#include "../core/ops.hpp"
+#include "../architecture/model.hpp"
+#include "../training/optimizer.hpp"
+#include "../training/trainer.hpp"
+#include "../training/utils.hpp"
+#include "../training/checkpoint.hpp"
+#include <cstdio>
+#include <cmath>
+#include <vector>
+
+using namespace osmium;
+
+OSMIUM_TEST(trainer_fullbatch_loss_decreases) {
+    TinyMLP model(2, 8, 2, 1234);
+    auto params = model.parameters();
+    AdamWOptimizer opt(params, 0.05f, 0.9f, 0.999f, 1e-8f, 0.0f);
+    TrainConfig cfg; cfg.steps = 100; cfg.grad_accum_steps = 1; cfg.log_every = 0; cfg.clip_grad = true; cfg.max_grad_norm = 5.0f;
+    Trainer trainer(params, opt, cfg);
+
+    std::vector<float> x_data = {0,0, 1,1, 0,1, 1,0};
+    std::vector<int> targets = {0,0,1,1};
+    float first = 0, last = 0;
+    for (std::size_t step=0; step<cfg.steps; ++step) {
+        auto m = trainer.train_step({[&]() {
+            Tensor x = Tensor::from_vector(x_data, {4,2});
+            return ops::cross_entropy_indices(model.forward(x), targets);
+        }}, 4, step);
+        if (step==0) first = m.loss;
+        last = m.loss;
+    }
+    CHECK(last < first);
+    CHECK(last < 0.1f);
+}
+
+OSMIUM_TEST(trainer_grad_accum_matches_fullbatch) {
+    // same initial weights
+    TinyMLP full(2, 8, 2, 777);
+    TinyMLP acc(2, 8, 2, 777);
+    auto p_full = full.parameters();
+    auto p_acc = acc.parameters();
+    SGDOptimizer opt_full(p_full, 0.1f);
+    SGDOptimizer opt_acc(p_acc, 0.1f);
+    TrainConfig cfg; cfg.log_every = 0; cfg.clip_grad = false; cfg.check_finite = true; cfg.grad_accum_steps = 2;
+    Trainer t_full(p_full, opt_full, cfg);
+    Trainer t_acc(p_acc, opt_acc, cfg);
+
+    std::vector<float> x_all = {0,0, 1,1, 0,1, 1,0};
+    std::vector<int> y_all = {0,0,1,1};
+    std::vector<float> x0 = {0,0, 1,1}; std::vector<int> y0 = {0,0};
+    std::vector<float> x1 = {0,1, 1,0}; std::vector<int> y1 = {1,1};
+
+    // full batch single microbatch
+    t_full.train_step({[&]() {
+        return ops::cross_entropy_indices(full.forward(Tensor::from_vector(x_all,{4,2})), y_all);
+    }}, 4, 0);
+
+    // accumulated 2 microbatches
+    t_acc.train_step({
+        [&]() { return ops::cross_entropy_indices(acc.forward(Tensor::from_vector(x0,{2,2})), y0); },
+        [&]() { return ops::cross_entropy_indices(acc.forward(Tensor::from_vector(x1,{2,2})), y1); }
+    }, 4, 0);
+
+    for (std::size_t i=0;i<p_full.size();++i) {
+        for (std::size_t j=0;j<p_full[i].tensor.numel();++j) {
+            CHECK_NEAR(p_full[i].tensor.data()[j], p_acc[i].tensor.data()[j], 1e-3f);
+        }
+    }
+}
+
+OSMIUM_TEST(trainer_cosine_scheduler_changes_lr) {
+    CosineLRScheduler sched(0.1f, 2, 10, 0.01f);
+    float lr0 = sched.lr_at(0);
+    float lr1 = sched.lr_at(1);
+    float lr5 = sched.lr_at(5);
+    float lr9 = sched.lr_at(9);
+    CHECK(lr0 > 0.0f);
+    CHECK(lr1 >= lr0); // warmup
+    CHECK(lr5 < 0.1f);
+    CHECK(lr9 <= 0.1f);
+    CHECK(lr9 >= 0.009f);
+}
+
+OSMIUM_TEST(trainer_autosave_checkpoint) {
+    const std::string path = "/tmp/osmium_trainer_ckpt.bin";
+    std::remove(path.c_str());
+    TinyMLP model(2, 4, 2, 55);
+    auto params = model.parameters();
+    SGDOptimizer opt(params, 0.1f);
+    TrainConfig cfg; cfg.log_every = 0; cfg.ckpt_every = 2; cfg.ckpt_path = path; cfg.grad_accum_steps = 1;
+    Trainer trainer(params, opt, cfg);
+    std::vector<float> x = {0,0,1,1,0,1,1,0}; std::vector<int> y = {0,0,1,1};
+    for (std::size_t step=0; step<5; ++step) {
+        trainer.train_step({[&]() { return ops::cross_entropy_indices(model.forward(Tensor::from_vector(x,{4,2})), y); }}, 4, step);
+    }
+    TinyMLP model2(2,4,2,99);
+    auto p2 = model2.parameters();
+    CheckpointMeta meta;
+    CHECK(load_checkpoint(path, p2, &meta));
+    CHECK(meta.step == 4 || meta.step == 2); // saved at step 2 and 4
+    std::remove(path.c_str());
+}
+
+int main(){ return osmium_test::run_all("test_trainer"); }

@@ -2,11 +2,15 @@
 #include "optimizer.hpp"
 #include "utils.hpp"
 #include "checkpoint.hpp"
+#include "../core/ops.hpp"
 #include "../memory/allocator.hpp"
 #include <chrono>
+#include <cmath>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <vector>
+#include <fstream>
 
 namespace osmium {
 
@@ -19,40 +23,92 @@ struct StepMetrics {
     double backward_ms = 0.0;
     double optim_ms = 0.0;
     std::size_t tokens = 0;
+    double tokens_per_sec = 0.0;
     std::size_t memory_peak_bytes = 0;
+    float lr = 0.0f;
+};
+
+class LRScheduler {
+public:
+    virtual ~LRScheduler() = default;
+    virtual float lr_at(std::size_t step) const = 0;
+    virtual std::string name() const = 0;
+};
+
+class ConstantLRScheduler : public LRScheduler {
+public:
+    explicit ConstantLRScheduler(float lr) : lr_(lr) {}
+    float lr_at(std::size_t) const override { return lr_; }
+    std::string name() const override { return "constant"; }
+private:
+    float lr_;
+};
+
+class CosineLRScheduler : public LRScheduler {
+public:
+    CosineLRScheduler(float base_lr, std::size_t warmup_steps, std::size_t total_steps, float min_lr = 0.0f)
+        : base_(base_lr), warmup_(warmup_steps), total_(total_steps), min_lr_(min_lr) {}
+    float lr_at(std::size_t step) const override {
+        if (total_ == 0) return base_;
+        if (step < warmup_) return base_ * static_cast<float>(step + 1) / static_cast<float>(warmup_ ? warmup_ : 1);
+        if (step >= total_) return min_lr_;
+        std::size_t t = step - warmup_;
+        std::size_t d = total_ > warmup_ ? (total_ - warmup_) : 1;
+        float cosv = 0.5f * (1.0f + std::cos(3.14159265358979323846f * static_cast<float>(t) / static_cast<float>(d)));
+        return min_lr_ + (base_ - min_lr_) * cosv;
+    }
+    std::string name() const override { return "cosine"; }
+private:
+    float base_; std::size_t warmup_; std::size_t total_; float min_lr_;
+};
+
+class StepLRScheduler : public LRScheduler {
+public:
+    StepLRScheduler(float base_lr, std::size_t decay_every, float gamma)
+        : base_(base_lr), every_(decay_every), gamma_(gamma) {}
+    float lr_at(std::size_t step) const override {
+        if (every_ == 0) return base_;
+        std::size_t n = step / every_;
+        return base_ * std::pow(gamma_, static_cast<float>(n));
+    }
+    std::string name() const override { return "step"; }
+private:
+    float base_; std::size_t every_; float gamma_;
 };
 
 class Profiler {
 public:
-    void begin_step() { t_step_ = now_(); }
+    void begin_step() { t_step_ = now_(); fwd_ms_ = bwd_ms_ = opt_ms_ = 0; }
     void begin_forward() { t_fwd_ = now_(); }
-    void end_forward() { fwd_ms_ = ms_(t_fwd_); }
+    void end_forward() { fwd_ms_ += ms_(t_fwd_); }
     void begin_backward() { t_bwd_ = now_(); }
-    void end_backward() { bwd_ms_ = ms_(t_bwd_); }
+    void end_backward() { bwd_ms_ += ms_(t_bwd_); }
     void begin_optim() { t_opt_ = now_(); }
-    void end_optim() { opt_ms_ = ms_(t_opt_); }
-    StepMetrics end_step(std::size_t step, float loss, float grad_norm, std::size_t tokens) {
+    void end_optim() { opt_ms_ += ms_(t_opt_); }
+    StepMetrics end_step(std::size_t step, float loss, float grad_norm, std::size_t tokens, float lr = 0.0f) {
         StepMetrics m;
         m.step = step; m.loss = loss; m.grad_norm = grad_norm;
         m.step_ms = ms_(t_step_);
         m.forward_ms = fwd_ms_; m.backward_ms = bwd_ms_; m.optim_ms = opt_ms_;
         m.tokens = tokens;
+        m.tokens_per_sec = (m.tokens > 0 && m.step_ms > 0) ? (m.tokens / (m.step_ms / 1000.0)) : 0.0;
         m.memory_peak_bytes = MemoryManager::instance().stats().peak_bytes;
+        m.lr = lr;
         history_.push_back(m);
         return m;
     }
     const std::vector<StepMetrics>& history() const { return history_; }
 
     static void print(const StepMetrics& m) {
-        double tok_s = (m.tokens > 0 && m.step_ms > 0) ? (m.tokens / (m.step_ms / 1000.0)) : 0.0;
         std::cout << "step=" << m.step
                   << " loss=" << m.loss
                   << " grad_norm=" << m.grad_norm
+                  << " lr=" << m.lr
                   << " step_ms=" << m.step_ms
                   << " fwd_ms=" << m.forward_ms
                   << " bwd_ms=" << m.backward_ms
                   << " opt_ms=" << m.optim_ms
-                  << " tok/s=" << tok_s
+                  << " tok/s=" << m.tokens_per_sec
                   << " peak_mem=" << m.memory_peak_bytes
                   << "\n";
     }
@@ -77,6 +133,90 @@ struct TrainConfig {
     std::size_t log_every = 10;
     std::size_t ckpt_every = 0; // 0 = disabled
     std::string ckpt_path;
+};
+
+class Trainer {
+public:
+    Trainer(std::vector<ParamRef> params, Optimizer& opt, TrainConfig cfg)
+        : params_(std::move(params)), opt_(opt), cfg_(std::move(cfg)) {
+        current_lr_ = opt_.get_lr();
+        base_lr_ = current_lr_;
+    }
+
+    void set_lr_scheduler(const LRScheduler* sched) { lr_sched_ = sched; }
+    void set_base_lr(float lr) { base_lr_ = lr; current_lr_ = lr; }
+
+    // Runs one optimizer step. Each microbatch closure returns a scalar loss Tensor.
+    // The Trainer scales loss by 1/microbatches.size() before backward for gradient accumulation.
+    StepMetrics train_step(const std::vector<std::function<Tensor()>>& microbatches,
+                           std::size_t tokens_in_step,
+                           std::size_t step_index) {
+        if (microbatches.empty()) throw std::runtime_error("Trainer: no microbatches");
+        if (cfg_.grad_accum_steps > 0 && microbatches.size() != cfg_.grad_accum_steps) {
+            // allow mismatch but warn by using actual count
+        }
+        float lr = current_lr_;
+        if (lr_sched_) {
+            lr = lr_sched_->lr_at(step_index);
+            current_lr_ = lr;
+            opt_.set_lr(lr);
+        }
+
+        prof_.begin_step();
+        zero_grad(params_);
+        float loss_sum = 0.0f;
+        const float scale = 1.0f / static_cast<float>(microbatches.size());
+        for (auto& mb : microbatches) {
+            prof_.begin_forward();
+            Tensor loss = mb();
+            prof_.end_forward();
+            if (!loss.defined() || loss.numel() != 1) throw std::runtime_error("Trainer: microbatch must return scalar loss");
+            float lv = loss.data()[0];
+            if (cfg_.check_finite) check_tensor_finite(loss, "loss");
+            loss_sum += lv;
+            Tensor scaled = ops::mul_scalar(loss, scale);
+            prof_.begin_backward();
+            scaled.backward();
+            prof_.end_backward();
+        }
+        float grad_norm = 0.0f;
+        if (cfg_.clip_grad) grad_norm = clip_grad_norm(params_, cfg_.max_grad_norm);
+        else {
+            // compute norm for logging
+            grad_norm = clip_grad_norm(params_, 1e30f);
+            // clip_grad_norm scaled nothing because max_norm huge
+        }
+        prof_.begin_optim();
+        opt_.step();
+        prof_.end_optim();
+
+        float avg_loss = loss_sum / static_cast<float>(microbatches.size());
+        StepMetrics m = prof_.end_step(step_index, avg_loss, grad_norm, tokens_in_step, lr);
+
+        if (cfg_.log_every > 0 && (step_index % cfg_.log_every == 0)) {
+            Profiler::print(m);
+        }
+        if (cfg_.ckpt_every > 0 && !cfg_.ckpt_path.empty() && step_index > 0 && (step_index % cfg_.ckpt_every == 0)) {
+            CheckpointMeta meta;
+            meta.step = step_index;
+            meta.loss = avg_loss;
+            save_checkpoint(cfg_.ckpt_path, params_, meta);
+        }
+        return m;
+    }
+
+    const std::vector<StepMetrics>& history() const { return prof_.history(); }
+    const TrainConfig& config() const { return cfg_; }
+    std::vector<ParamRef>& params() { return params_; }
+
+private:
+    std::vector<ParamRef> params_;
+    Optimizer& opt_;
+    TrainConfig cfg_;
+    Profiler prof_;
+    const LRScheduler* lr_sched_ = nullptr;
+    float base_lr_ = 0.0f;
+    float current_lr_ = 0.0f;
 };
 
 } // namespace osmium
