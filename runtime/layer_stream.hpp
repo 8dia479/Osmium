@@ -27,11 +27,13 @@ inline bool load_layer_blob(const std::string& path, std::vector<ParamRef>& para
 
 // Runs GLR model inference in "streaming" mode:
 // loads embedding+norm+head once, loads each block from its blob, runs it, releases block params.
+// Uses NoGradGuard to avoid building an autograd graph that would keep blocks alive.
 inline Tensor stream_glr_forward(const GLRConfig& cfg,
                                  const std::vector<int>& tokens,
                                  const std::string& embed_ckpt,
                                  const std::vector<std::string>& block_ckpts,
                                  const std::string& /*final_ckpt*/) {
+    NoGradGuard ng;
     // embedding + final norm + head
     Tensor embed = Tensor::randn({cfg.vocab_size, cfg.dim}, 0.0f, 0.02f, 1, DType::F32, Device::cpu(), false);
     Tensor final_norm = Tensor::ones({cfg.dim}, DType::F32, Device::cpu(), false);
@@ -43,13 +45,11 @@ inline Tensor stream_glr_forward(const GLRConfig& cfg,
     for (const auto& bpath : block_ckpts) {
         GLRBlock block(cfg.dim, cfg.hidden_dim, cfg.eps, 123);
         auto bp = block.parameters();
-        // rename to match saved names (saved as plain names)
         load_layer_blob(bpath, bp);
         x = block.forward(x);
-        // block and bp go out of scope -> released
+        // block and bp go out of scope here -> parameters released
     }
 
-    // reload final norm/head (kept p0)
     x = ops::rms_norm(x, final_norm, cfg.eps);
     Tensor logits = ops::matmul(x, lm_head);
     return logits;
