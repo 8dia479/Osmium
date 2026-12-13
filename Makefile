@@ -5,12 +5,13 @@ LDFLAGS ?= -pthread
 SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp core/quant.cpp
 SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
 SRC_MEM := memory/allocator.cpp memory/mmap.cpp
-SRC_ARCH := architecture/model.cpp
+SRC_ARCH := architecture/model.cpp architecture/arch_compare.cpp
 SRC_TRAIN := training/checkpoint.cpp
 SRC_RUNTIME := runtime/runtime.cpp runtime/safetensors.cpp
 SRC_DATA := data/tokenizer.cpp
+SRC_DIST := distributed/dist.cpp
 
-SRC_ALL := $(SRC_CORE) $(SRC_BACKEND) $(SRC_MEM) $(SRC_ARCH) $(SRC_TRAIN) $(SRC_RUNTIME) $(SRC_DATA)
+SRC_ALL := $(SRC_CORE) $(SRC_BACKEND) $(SRC_MEM) $(SRC_ARCH) $(SRC_TRAIN) $(SRC_RUNTIME) $(SRC_DATA) $(SRC_DIST)
 
 OBJ_DIR := build/obj
 BIN_DIR := build/bin
@@ -31,7 +32,7 @@ BENCH_BINS := $(BENCH_SRCS:benchmarks/%.cpp=$(BIN_DIR)/%)
 all: dirs $(BIN_DIR)/osmium_train_tiny $(TEST_BINS)
 
 dirs:
-	@mkdir -p $(OBJ_DIR)/core $(OBJ_DIR)/backend/cpu $(OBJ_DIR)/backend/vulkan $(OBJ_DIR)/memory $(OBJ_DIR)/architecture $(OBJ_DIR)/training $(OBJ_DIR)/runtime $(OBJ_DIR)/tests $(OBJ_DIR)/data $(BIN_DIR)
+	@mkdir -p $(OBJ_DIR)/core $(OBJ_DIR)/backend/cpu $(OBJ_DIR)/backend/vulkan $(OBJ_DIR)/memory $(OBJ_DIR)/architecture $(OBJ_DIR)/training $(OBJ_DIR)/runtime $(OBJ_DIR)/tests $(OBJ_DIR)/data $(OBJ_DIR)/distributed $(BIN_DIR)
 
 $(OBJ_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
