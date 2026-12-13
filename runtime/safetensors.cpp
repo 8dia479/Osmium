@@ -95,6 +95,14 @@ bool load_safetensors(const std::string& path, std::vector<ParamRef>& params) {
     if (!f) return false;
     // data begins after 8 + header_len
     std::streampos data_start = static_cast<std::streampos>(8 + header_len);
+    f.clear();
+    f.seekg(0, std::ios::end);
+    std::streamoff file_end = f.tellg();
+    if (file_end < 0) return false;
+    std::uint64_t file_size = static_cast<std::uint64_t>(file_end);
+    std::uint64_t data_start_u64 = 8ull + header_len;
+    if (data_start_u64 > file_size) return false;
+    std::uint64_t data_size = file_size - data_start_u64;
 
     for (auto& p : params) {
         // Find tensor entry by name.
@@ -112,6 +120,9 @@ bool load_safetensors(const std::string& path, std::vector<ParamRef>& params) {
         if (!extract_array_u64(obj, "shape", 0, shape_u64, nullptr)) return false;
         std::vector<std::uint64_t> offsets;
         if (!extract_array_u64(obj, "data_offsets", 0, offsets, nullptr) || offsets.size() != 2) return false;
+        if (offsets[1] < offsets[0]) throw std::runtime_error("safetensors loader: invalid data_offsets");
+        if (offsets[1] < offsets[0]) throw std::runtime_error("safetensors mmap loader: invalid data_offsets for " + p.name);
+        if (offsets[1] < offsets[0]) throw std::runtime_error("safetensors loader: invalid data_offsets for " + p.name);
 
         Shape shape;
         shape.reserve(shape_u64.size());
@@ -122,6 +133,7 @@ bool load_safetensors(const std::string& path, std::vector<ParamRef>& params) {
         }
         std::size_t bytes = expected_numel * sizeof(float);
         if (offsets[1] - offsets[0] != bytes) throw std::runtime_error("safetensors loader: byte size mismatch for " + p.name);
+        if (offsets[1] > data_size) throw std::runtime_error("safetensors loader: data offset out of bounds for " + p.name);
 
         f.clear();
         f.seekg(data_start + static_cast<std::streamoff>(offsets[0]));

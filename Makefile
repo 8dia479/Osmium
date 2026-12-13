@@ -7,7 +7,7 @@ SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
 SRC_MEM := memory/allocator.cpp memory/mmap.cpp
 SRC_ARCH := architecture/model.cpp architecture/arch_compare.cpp
 SRC_TRAIN := training/checkpoint.cpp
-SRC_RUNTIME := runtime/runtime.cpp runtime/safetensors.cpp
+SRC_RUNTIME := runtime/runtime.cpp runtime/safetensors.cpp runtime/gguf.cpp
 SRC_DATA := data/tokenizer.cpp
 SRC_DIST := distributed/dist.cpp
 
