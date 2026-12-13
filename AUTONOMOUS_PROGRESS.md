@@ -125,3 +125,72 @@
 7. Add model management CLI and install/deploy packaging.
 8. Keep Vulkan/Android/Flip6 as BLOCKED until real hardware/SDK access exists.
 
+
+## Mission 4 continuation (this turn, 2026-12-13 UTC)
+
+### Branch / HEAD
+- Branch: `arena/d133ffb1-osmium` (active)
+- Verified starting HEAD before Mission 4 work: `be34742`
+- Mission 4 commits (pushed): `ab7e84e`, `6ca4345`, `7fa2974` (+ this progress update commit)
+- Final pushed HEAD: see `git log --oneline -1` (this file updated in final commit)
+
+### Environment
+- x86_64 Debian sandbox, 2 vCPU, 3.8GiB RAM, g++ 12.2, python3.11.2, make, git, gh.
+- No cmake/ninja/Vulkan SDK/headers/driver, no CUDA/ROCm/oneAPI, no Android NDK, no aarch64 cross compiler.
+- GitHub API reachable from sandbox (`curl https://api.github.com` HTTP 200; `gh auth status` logged in as 8dia479).
+
+### Priority 0 — Phone connectivity (prototype, honestly scoped)
+- Did NOT retry direct SSH as primary strategy. One-shot recheck only: TCP to `125.182.134.165:9022` connects; SSH banner/kex still fails with `kex_exchange_identification: read: Connection reset by peer`. No session/password used.
+- Added GitHub-based async job transport prototype (`phone_agent/osmium_agent.py`, `phone_agent/publish_job.py`, `phone_agent/README.md`, schema + sample jobs).
+  - Transport modes: `file` (local/testable) and `github` issues (HTTPS API poll).
+  - Safety: allowlisted tasks only (`connectivity_test`, `build`, `test`, `bench`, `run_example`); rejects unknown tasks/arbitrary shell commands; dry-run default; credentials read from env only (`OSMIUM_GITHUB_TOKEN`/`GITHUB_TOKEN`/`GH_TOKEN`), never printed/stored.
+  - Job controls: job_id, local dedup state, lease claim comment/file, lease TTL metadata, heartbeat timestamp in state, timeout on subprocess, retry metadata field, resumable local state (skip succeeded).
+- Verification (real):
+  - Arena/sandbox GitHub API access: **OK** (`python3 phone_agent/osmium_agent.py --mode dry-run --transport github --repo 8dia479/Osmium --connectivity-test --once` => api_root 200, repo access 200 for 8dia479/Osmium).
+  - File dry-run: **OK** (`python3 phone_agent/osmium_agent.py --mode dry-run --transport file --jobs-dir phone_agent/sample_jobs` => 001-connectivity dry_run_ok, 002-build-test dry_run_ok, 099-bad-shell rejected as not allowlisted).
+  - Termux GitHub API access: **UNVERIFIED** (not run on device).
+  - Actual native AArch64 build/run on Flip6: **UNVERIFIED** (not run on device).
+- Blocker/fallback: no direct SSH/remote shell path; GitHub transport is the prototype. Real device proof requires running agent on Termux.
+
+### Priority 1 — Quantization benchmarks (BUILT/BENCHMARKED)
+- `benchmarks/bench_quant.cpp` (real run: `./build/bin/bench_quant`).
+- Notes: FP32 reference = existing CPU ops::matmul. INT8/INT4 = QuantizedLinear dynamic activation quant + int32 accumulation + dequantized FP32 output. INT4 is **packed for storage** but arithmetic unpacks nibbles (no int4 kernel, no hardware acceleration claimed).
+- Measured (this sandbox CPU, reproducible seeds/warmup/iters shown by benchmark):
+  - 64x64x64 (w=3,i=20): FP32 0.180ms 2.91 GFLOP/s 16384B; INT8-pt 0.273ms 1.92 GFLOP/s 4100B mse 7.55e-4 maxabs 1.19e-1; INT8-pc 0.332ms 1.58 GFLOP/s 4352B mse 4.50e-4 maxabs 8.61e-2; INT4-pt 0.286ms 1.84 GFLOP/s 4100B mse 1.44e-1 maxabs 1.33.
+  - 128x128x128 (w=2,i=10): FP32 1.79ms 2.34 GFLOP/s 65536B; INT8-pt 2.80ms 1.50 GFLOP/s mse 1.75e-3; INT8-pc 1.83ms 2.30 GFLOP/s mse 1.19e-3; INT4-pt 1.95ms 2.15 GFLOP/s mse 3.08e-1.
+  - 256x256x256 (w=2,i=8): FP32 10.69ms 3.14 GFLOP/s 262144B; INT8-pt 12.12ms 2.77 GFLOP/s mse 4.23e-3; INT8-pc 12.96ms 2.59 GFLOP/s mse 3.00e-3; INT4-pt 12.00ms 2.80 GFLOP/s mse 6.63e-1 (packed payload 32768B).
+  - 512x512x512 (w=1,i=4): FP32 71.32ms 3.76 GFLOP/s 1048576B; INT8-pt 103.17ms 2.60 GFLOP/s mse 7.61e-3; INT8-pc 98.39ms 2.73 GFLOP/s mse 5.80e-3; INT4-pt 104.93ms 2.56 GFLOP/s mse 1.20.
+  - 1x1024x1024 vec-mat (w=1,i=4): FP32 1.20ms 1.75 GFLOP/s 4194304B; INT8-pt 0.78ms 2.70 GFLOP/s mse 1.31e-2; INT8-pc 0.77ms 2.71 GFLOP/s mse 8.93e-3; INT4-pt 0.77ms 2.71 GFLOP/s mse 2.73 (packed payload 524288B).
+- Interpretation (honest): current scalar INT8 path is slower than optimized FP32 for most square matmuls (overhead/no SIMD); storage reduction is real (INT8 ~4x, INT4 packed payload ~8x); INT4 error is much larger than INT8.
+
+### Priority 2 — GGUF support (BUILT/TESTED, minimal)
+- `runtime/gguf.hpp/.cpp`: minimal GGUF v3 F32 reader/writer. Validates magic/version/ndims/dims/offsets/bounds/overflow; supports metadata string/u32/i32/f32/bool (and skips arrays/scalars for basic compat); rejects unsupported tensor types explicitly (F32 only supported).
+- `tests/test_gguf.cpp` PASS 6/6 (32 checks): roundtrip+metadata, bad magic, bad version, unsupported tensor type, truncated/out-of-bounds data, shape mismatch on load.
+
+### Priority 3 — Safetensors compatibility hardening (BUILT/TESTED)
+- Hardened `runtime/safetensors.cpp` bounds checks (invalid offsets / out-of-bounds in stream loader too).
+- Expanded `tests/test_safetensors.cpp` PASS 6/6 (126 checks): roundtrip+mmap, multi-tensor/offsets, truncated header reject, bad offsets out-of-bounds reject, unsupported dtype reject, missing-name leaves tensor unchanged.
+- Not claimed: full safetensors spec compatibility / external fixture parity (minimal parser).
+
+### Priority 4 — Real streaming training (BUILT/TESTED/RUN)
+- `data/tokenizer.hpp/.cpp`: added `StreamingTextDataLoader` (mmap file-backed, on-the-fly char encode, bounded batch buffers, train/val byte-range split, seek/reset/tell). `test_streaming_loader.cpp` PASS 2/2 (14871 checks) matching in-memory loader and split/seek behavior.
+- `examples/train_streaming.cpp`: real local file-backed experiment (deterministic local corpus, no download).
+- Real run (`./build/bin/train_streaming`): corpus_bytes=19550 vocab=28 seed=42 train/val split 17595/1955 bytes (549/61 batches, seq=32, batch=1). Train loss 4.13711 -> 0.62347; val loss 3.74149 -> 0.83174 over 120 steps; tokens_seen=3840 elapsed=1.4s tok/s~2662; peak_rss_kb=6932 peak_tensor_bytes=1,306,892; checkpoints saved at 40/80/120; checkpoint resume test loaded step 120 with matching val loss 0.8.
+- Resume run (`./build/bin/train_streaming --resume ...`): resumed from step 120, continued to 240; val loss 0.77543 -> 0.46630; final checkpoint load/resume verified. Log written.
+- Caveat: tiny local corpus/model; validates streaming pipeline/metrics/checkpoint resume, not language quality.
+
+### Priority 5 — ARM64/Termux build preparation (BUILT/TESTED as scripts)
+- Added `scripts/detect_platform.sh`, `scripts/build_termux.sh`, `scripts/build_aarch64_cross.sh`, and phone_agent README notes.
+- Real sandbox checks: detect script runs and reports x86_64/non-Termux; Termux build script built project successfully in sandbox (`bash scripts/build_termux.sh all` PASS build). Cross-compile script correctly reports no aarch64 cross compiler found in sandbox (no false claim).
+- Not verified: actual Termux package install/build/run on Flip6 (device blocked).
+
+### Tests (real, this turn)
+- `make test` PASS **17/17** test binaries, 0 failed.
+- New/expanded: `test_gguf` (6/6), `test_streaming_loader` (2/2), `test_safetensors` (6/6 expanded), existing 14 still passing.
+
+### Unresolved blockers / next
+- Flip6/Termux real execution still blocked (SSH kex reset; no on-device proof). GitHub job transport is prototype only until run on device.
+- No aarch64 cross compiler/NDK in sandbox; cross-build script present but not executed against a real toolchain.
+- Quantized INT8/INT4 kernels not SIMD-optimized; INT4 arithmetic is unpacked reference path.
+- GGUF/safetensors support is minimal subset (F32-focused), not full spec parity.
+- Next: SIMD/int8 kernel experiments, GGUF metadata/tensor-type expansion, larger real corpus run, Android/Termux on-device execution evidence via job agent.
