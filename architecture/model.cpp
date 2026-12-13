@@ -112,9 +112,10 @@ GLRBlock::GLRBlock(std::size_t dim, std::size_t hidden_dim, float eps, uint64_t 
 static Tensor row_at(const Tensor& x, std::size_t row) {
     // x: (T,D) -> (1,D)
     std::size_t D = x.shape()[1];
-    Tensor out = Tensor::zeros({1,D}, DType::F32, Device::cpu(), GradMode::is_enabled() && x.requires_grad());
+    bool need_grad = GradMode::is_enabled() && x.requires_grad();
+    Tensor out = Tensor::zeros({1,D}, DType::F32, Device::cpu(), need_grad);
     std::copy(x.data() + row*D, x.data() + (row+1)*D, out.data());
-    if (x.requires_grad()) {
+    if (need_grad) {
         auto out_impl = out.impl_ptr();
         auto x_impl = x.impl_ptr();
         auto fn = std::make_shared<GradFn>();
@@ -138,22 +139,24 @@ static Tensor concat_rows(const std::vector<Tensor>& rows) {
     Tensor out = Tensor::zeros({T,D}, DType::F32, Device::cpu(), rg);
     for (std::size_t t=0;t<T;++t) std::copy(rows[t].data(), rows[t].data()+D, out.data()+t*D);
     // Wire backward
-    auto out_impl = out.impl_ptr();
-    auto fn = std::make_shared<GradFn>();
-    fn->name = "ConcatRowsBackward";
-    std::vector<TensorPtr> row_impls;
-    row_impls.reserve(T);
-    for (auto& r : rows) { row_impls.push_back(r.impl_ptr()); fn->inputs.push_back(Edge{r.impl_ptr(), r.impl_ptr()->grad_fn}); }
-    fn->backward = [row_impls, out_impl, T, D](const Tensor&) {
-        const float* go = out_impl->grad->data();
-        for (std::size_t t=0;t<T;++t) {
-            auto& ri = row_impls[t];
-            if (!ri->requires_grad) continue;
-            if (!ri->grad) ri->grad = std::make_shared<TensorImpl>(ri->shape, DType::F32, Device::cpu(), false);
-            for (std::size_t d=0; d<D; ++d) ri->grad->data()[d] += go[t*D+d];
-        }
-    };
-    out_impl->grad_fn = fn;
+    if (rg) {
+        auto out_impl = out.impl_ptr();
+        auto fn = std::make_shared<GradFn>();
+        fn->name = "ConcatRowsBackward";
+        std::vector<TensorPtr> row_impls;
+        row_impls.reserve(T);
+        for (auto& r : rows) { row_impls.push_back(r.impl_ptr()); fn->inputs.push_back(Edge{r.impl_ptr(), r.impl_ptr()->grad_fn}); }
+        fn->backward = [row_impls, out_impl, T, D](const Tensor&) {
+            const float* go = out_impl->grad->data();
+            for (std::size_t t=0;t<T;++t) {
+                auto& ri = row_impls[t];
+                if (!ri->requires_grad) continue;
+                if (!ri->grad) ri->grad = std::make_shared<TensorImpl>(ri->shape, DType::F32, Device::cpu(), false);
+                for (std::size_t d=0; d<D; ++d) ri->grad->data()[d] += go[t*D+d];
+            }
+        };
+        out_impl->grad_fn = fn;
+    }
     return out;
 }
 

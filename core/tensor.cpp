@@ -219,6 +219,19 @@ void Tensor::backward(const Tensor& grad_output) {
             fn->backward(Tensor()); // argument unused; closure captures output grad
         }
     }
+
+    // Free graph to break shared_ptr cycles (closures capture out_impls) and
+    // release intermediate activations/grad metadata promptly.
+    for (auto& fn : order) {
+        if (!fn) continue;
+        fn->backward = nullptr;
+        for (auto& e : fn->inputs) {
+            // Clear grad_fn on reachable input impls; root is cleared below.
+            if (e.tensor) e.tensor->grad_fn = nullptr;
+        }
+        fn->inputs.clear();
+    }
+    impl_->grad_fn = nullptr;
 }
 
 } // namespace osmium

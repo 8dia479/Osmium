@@ -7,11 +7,12 @@
 namespace osmium {
 
 // Activation checkpointing wrapper.
-// Runs fn(inputs) without graph to save memory; recomputes during backward.
+// Runs fn(inputs) without graph to save memory; recomputes fn during backward.
 // fn must be deterministic given the same inputs.
+// This is a block-level friendly primitive: wrap a block forward as fn.
 inline Tensor checkpointed(const std::function<Tensor(const std::vector<Tensor>&)>& fn,
                            const std::vector<Tensor>& inputs) {
-    // Forward pass without graph.
+    // Forward pass without graph (saves intermediate activations).
     Tensor out_val;
     {
         NoGradGuard ng;
@@ -38,42 +39,50 @@ inline Tensor checkpointed(const std::function<Tensor(const std::vector<Tensor>&
         grad_fn->inputs.push_back(Edge{in.impl_ptr(), in.impl_ptr()->grad_fn});
     }
     grad_fn->backward = [fn_copy, input_copies, out_impl](const Tensor&) mutable {
-        // Recompute forward with grad enabled.
-        // We need to make sure inputs still require grad for this recomputation.
-        // Temporarily set requires_grad on inputs that participate.
-        std::vector<bool> prev_req;
-        prev_req.reserve(input_copies.size());
+        // Recompute forward with grad enabled, but treat inputs as leaves for this
+        // recomputation so we don't cascade into the outer graph (the outer backward
+        // will visit those nodes itself).
+        struct Saved { bool req; std::shared_ptr<GradFn> gf; };
+        std::vector<Saved> saved;
+        saved.reserve(input_copies.size());
         for (auto& in : input_copies) {
-            prev_req.push_back(in.impl() .requires_grad);
-            if (in.impl().grad || in.impl().grad_fn || in.impl().requires_grad) {
+            saved.push_back({in.impl().requires_grad, in.impl().grad_fn});
+            // Enable grad tracking for inputs that participate in autograd.
+            if (saved.back().req || saved.back().gf || in.has_grad()) {
                 in.impl().requires_grad = true;
             }
+            // Cut the outer-graph link so recomputed.backward() stops at inputs.
+            in.impl().grad_fn = nullptr;
         }
+
         Tensor recomputed;
         {
-            // Ensure grad mode on for recompute
             bool prev = GradMode::is_enabled();
             GradMode::set_enabled(true);
             recomputed = fn_copy(input_copies);
             GradMode::set_enabled(prev);
         }
-        // Seed recomputed output with outer output's grad and backward.
-        if (recomputed.defined() && recomputed.impl().grad_fn) {
-            // copy grad
-            Tensor g = Tensor(recomputed.impl().grad ? recomputed.impl().grad : TensorPtr());
-            // build grad tensor from out_impl->grad
+
+        // Backprop through recomputed subgraph only.
+        if (recomputed.defined() && out_impl->grad) {
             Tensor out_grad(out_impl->grad);
             recomputed.backward(out_grad);
-        } else if (recomputed.defined()) {
-            // no graph built (shouldn't happen) - nothing to propagate
         }
-        // restore requires_grad flags? keep as-is; inputs were originally requiring grad.
-        for (std::size_t i=0;i<input_copies.size();++i) {
-            input_copies[i].impl().requires_grad = prev_req[i];
+
+        // Restore outer-graph links/flags. Gradients accumulated into input impls remain.
+        for (std::size_t i = 0; i < input_copies.size(); ++i) {
+            input_copies[i].impl().requires_grad = saved[i].req;
+            input_copies[i].impl().grad_fn = saved[i].gf;
         }
     };
     out_impl->grad_fn = grad_fn;
     return out;
+}
+
+// Convenience: checkpoint a single-input function.
+inline Tensor checkpointed_forward(const Tensor& input,
+                                   const std::function<Tensor(const Tensor&)>& fn) {
+    return checkpointed([&](const std::vector<Tensor>& ins) { return fn(ins[0]); }, {input});
 }
 
 } // namespace osmium

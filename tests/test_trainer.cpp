@@ -102,4 +102,43 @@ OSMIUM_TEST(trainer_autosave_checkpoint) {
     std::remove(path.c_str());
 }
 
+
+OSMIUM_TEST(trainer_auto_microbatch_split_matches_fullbatch) {
+    TinyMLP model_full(2, 8, 1, 77);
+    TinyMLP model_mb(2, 8, 1, 77);
+    auto p_full = model_full.parameters();
+    auto p_mb = model_mb.parameters();
+    SGDOptimizer opt_full(p_full, 0.01f);
+    SGDOptimizer opt_mb(p_mb, 0.01f);
+    TrainConfig cfg; cfg.log_every = 0; cfg.grad_accum_steps = 2; cfg.clip_grad = false; cfg.check_finite = true;
+    Trainer trainer_full(p_full, opt_full, cfg);
+    Trainer trainer_mb(p_mb, opt_mb, cfg);
+
+    Tensor x = Tensor::zeros({4,2}); Tensor y = Tensor::zeros({4,1});
+    x.data()[0]=0;x.data()[1]=0; y.data()[0]=0;
+    x.data()[2]=0;x.data()[3]=1; y.data()[1]=1;
+    x.data()[4]=1;x.data()[5]=0; y.data()[2]=1;
+    x.data()[6]=1;x.data()[7]=1; y.data()[3]=0;
+
+    auto loss_fn = [](const Tensor& pred, const Tensor& target) -> Tensor {
+        Tensor diff = ops::sub(pred, target);
+        return ops::mean(ops::mul(diff, diff));
+    };
+    for (int step=0; step<20; ++step) {
+        trainer_full.train_step({[&]() { return loss_fn(model_full.forward(x), y); }}, 4, (std::size_t)step);
+        auto mbs = make_microbatches(x, y, 2,
+            [&](const Tensor& in){ return model_mb.forward(in); },
+            loss_fn);
+        CHECK(mbs.size() == 2);
+        trainer_mb.train_step(mbs, 4, (std::size_t)step);
+    }
+    float max_diff = 0.0f;
+    for (size_t i=0;i<p_full.size();++i)
+        for (size_t j=0;j<p_full[i].tensor.numel();++j)
+            max_diff = std::max(max_diff, std::abs(p_full[i].tensor.data()[j] - p_mb[i].tensor.data()[j]));
+    std::cout << "  auto-split microbatch max param diff vs fullbatch=" << max_diff << "\n";
+    CHECK(max_diff < 1e-3f);
+}
+
 int main(){ return osmium_test::run_all("test_trainer"); }
+

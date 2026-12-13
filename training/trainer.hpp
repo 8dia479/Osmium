@@ -14,6 +14,38 @@
 
 namespace osmium {
 
+inline Tensor slice_rows(const Tensor& t, std::size_t start, std::size_t count) {
+    if (!t.defined() || t.ndim() == 0) throw std::runtime_error("slice_rows: invalid tensor");
+    std::size_t n = t.shape()[0];
+    if (start + count > n) throw std::runtime_error("slice_rows: out of range");
+    Shape s = t.shape(); s[0] = count;
+    Tensor out = Tensor::zeros(s, t.dtype(), t.device(), false);
+    std::size_t row_elems = t.numel() / n;
+    std::copy(t.data() + start * row_elems, t.data() + (start + count) * row_elems, out.data());
+    return out;
+}
+
+// Auto-split a full batch into microbatch closures for Trainer::train_step().
+// forward_fn: (const Tensor& inputs) -> Tensor predictions/logits
+// loss_fn:    (const Tensor& pred, const Tensor& targets) -> scalar Tensor
+inline std::vector<std::function<Tensor()>> make_microbatches(
+    const Tensor& inputs,
+    const Tensor& targets,
+    std::size_t microbatch_size,
+    const std::function<Tensor(const Tensor&)>& forward_fn,
+    const std::function<Tensor(const Tensor&, const Tensor&)>& loss_fn) {
+    std::size_t n = inputs.shape()[0];
+    if (microbatch_size == 0 || microbatch_size > n) microbatch_size = n;
+    std::vector<std::function<Tensor()>> mbs;
+    for (std::size_t start = 0; start < n; start += microbatch_size) {
+        std::size_t count = std::min(microbatch_size, n - start);
+        Tensor in = slice_rows(inputs, start, count);
+        Tensor tgt = slice_rows(targets, start, count);
+        mbs.push_back([=]() { return loss_fn(forward_fn(in), tgt); });
+    }
+    return mbs;
+}
+
 struct StepMetrics {
     std::size_t step = 0;
     float loss = 0.0f;
