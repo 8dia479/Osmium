@@ -1,0 +1,72 @@
+CXX ?= g++
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -pedantic -I.
+LDFLAGS ?=
+
+SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp
+SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
+SRC_MEM := memory/allocator.cpp
+SRC_ARCH := architecture/model.cpp
+SRC_TRAIN := training/checkpoint.cpp
+SRC_RUNTIME := runtime/runtime.cpp
+
+SRC_ALL := $(SRC_CORE) $(SRC_BACKEND) $(SRC_MEM) $(SRC_ARCH) $(SRC_TRAIN) $(SRC_RUNTIME)
+
+OBJ_DIR := build/obj
+BIN_DIR := build/bin
+
+OBJS := $(SRC_ALL:%.cpp=$(OBJ_DIR)/%.o)
+
+TEST_SRCS := $(wildcard tests/test_*.cpp)
+TEST_BINS := $(TEST_SRCS:tests/%.cpp=$(BIN_DIR)/%)
+
+EXAMPLE_SRCS := $(wildcard examples/*.cpp)
+EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.cpp=$(BIN_DIR)/%)
+
+BENCH_SRCS := $(wildcard benchmarks/*.cpp)
+BENCH_BINS := $(BENCH_SRCS:benchmarks/%.cpp=$(BIN_DIR)/%)
+
+.PHONY: all dirs clean test examples benchmarks
+
+all: dirs $(BIN_DIR)/osmium_train_tiny $(TEST_BINS)
+
+dirs:
+	@mkdir -p $(OBJ_DIR)/core $(OBJ_DIR)/backend/cpu $(OBJ_DIR)/backend/vulkan $(OBJ_DIR)/memory $(OBJ_DIR)/architecture $(OBJ_DIR)/training $(OBJ_DIR)/runtime $(OBJ_DIR)/tests $(BIN_DIR)
+
+$(OBJ_DIR)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# Example binary
+$(BIN_DIR)/osmium_train_tiny: examples/train_tiny.cpp $(OBJS) | dirs
+	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+
+# Generic test binaries
+$(BIN_DIR)/test_%: tests/test_%.cpp $(OBJS) | dirs
+	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+
+# Generic benchmark binaries
+$(BIN_DIR)/bench_%: benchmarks/bench_%.cpp $(OBJS) | dirs
+	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+
+examples: dirs $(BIN_DIR)/osmium_train_tiny
+
+benchmarks: dirs $(BENCH_BINS)
+
+test: all
+	@set -e; \
+	failed=0; total=0; \
+	for t in $(BIN_DIR)/test_*; do \
+		if [ -x "$$t" ]; then \
+			total=$$((total+1)); \
+			echo "=== RUN $$t ==="; \
+			if "$$t"; then echo "=== PASS $$t ==="; else echo "=== FAIL $$t ==="; failed=$$((failed+1)); fi; \
+		fi; \
+	done; \
+	echo ""; echo "Test summary: $$((total-failed))/$$total passed, $$failed failed"; \
+	if [ $$failed -ne 0 ]; then exit 1; fi
+
+clean:
+	rm -rf build
+
+print-%:
+	@echo $*=$($*)
