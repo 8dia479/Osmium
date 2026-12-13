@@ -11,5 +11,7 @@ namespace osmium {
 
 bool save_safetensors(const std::string& path, const std::vector<ParamRef>& params);
 bool load_safetensors(const std::string& path, std::vector<ParamRef>& params);
+// Loads using mmap (read-only file mapping) then copies into tensor storage.
+bool load_safetensors_mmap(const std::string& path, std::vector<ParamRef>& params);
 
 } // namespace osmium

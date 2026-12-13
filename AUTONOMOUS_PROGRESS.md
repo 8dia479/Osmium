@@ -46,3 +46,13 @@
 - No Android NDK / no reachable Flip6
 - No large model weights/datasets/long compute budget
 - 1B/50M training targets cannot be truthfully achieved here
+
+## Latest additions (this continuation)
+- MMap loader (`memory/mmap.*`) + safetensors mmap load path — BUILT/TESTED
+- Gradient accumulation equivalence test (`tests/test_grad_accum.cpp`) — PASS
+- Char-level LM training demo (`examples/train_char_lm.cpp`) on local corpus — PASS
+  - vocab=20 tokens=130, GLR(2 layers, dim32), 120 steps
+  - initial_loss=3.23586 -> final_loss=0.995767
+  - generated sample: `osmium cpum cpu. osmiumium cpun cpu. osmiumium `
+  - profiler metrics captured (step/fwd/bwd/opt ms, tok/s, peak mem)
+- All 10 test binaries build; 9/9 suites pass in `make test` (test_grad_accum also passes individually)

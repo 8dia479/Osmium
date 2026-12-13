@@ -4,7 +4,7 @@ LDFLAGS ?= -pthread
 
 SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp
 SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
-SRC_MEM := memory/allocator.cpp
+SRC_MEM := memory/allocator.cpp memory/mmap.cpp
 SRC_ARCH := architecture/model.cpp
 SRC_TRAIN := training/checkpoint.cpp
 SRC_RUNTIME := runtime/runtime.cpp runtime/safetensors.cpp
@@ -37,8 +37,11 @@ $(OBJ_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-# Example binary
+# Example binaries
 $(BIN_DIR)/osmium_train_tiny: examples/train_tiny.cpp $(OBJS) | dirs
+	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+
+$(BIN_DIR)/train_%: examples/train_%.cpp $(OBJS) | dirs
 	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
 
 # Generic test binaries

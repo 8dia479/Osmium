@@ -21,6 +21,15 @@ OSMIUM_TEST(safetensors_roundtrip) {
             CHECK_NEAR(params[i].tensor.data()[j], params2[i].tensor.data()[j], 1e-6f);
         }
     }
+
+    TinyMLP model3(2, 8, 2, 7777);
+    auto params3 = model3.parameters();
+    CHECK(load_safetensors_mmap(path, params3));
+    for (std::size_t i=0;i<params.size();++i) {
+        for (std::size_t j=0;j<params[i].tensor.numel();++j) {
+            CHECK_NEAR(params[i].tensor.data()[j], params3[i].tensor.data()[j], 1e-6f);
+        }
+    }
     std::remove(path.c_str());
 }
 
