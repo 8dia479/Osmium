@@ -7,3 +7,6 @@
 *.exe
 .DS_Store
 compile_commands.json
+
+# Phone agent runtime state (leases/results)
+/phone_agent/state/

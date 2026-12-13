@@ -1,0 +1,14 @@
+{
+  "job_id": "2026-12-13T120000Z-build-test-001",
+  "version": 1,
+  "task": "build_and_test",
+  "args": {
+    "make_target": "test",
+    "timeout_s": 600
+  },
+  "created_at": "2026-12-13T12:00:00Z",
+  "created_by": "arena",
+  "lease_ttl_s": 900,
+  "max_retries": 2,
+  "notes": "Harmless build+test job for Osmium on local device."
+}

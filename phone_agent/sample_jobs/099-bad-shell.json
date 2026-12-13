@@ -1,0 +1,8 @@
+{
+  "job_id": "099-bad-shell",
+  "version": 1,
+  "task": "shell",
+  "args": {"command": "rm -rf /"},
+  "created_at": "2026-12-13T00:00:00Z",
+  "created_by": "arena"
+}

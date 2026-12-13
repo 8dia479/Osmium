@@ -1,0 +1,8 @@
+{
+  "job_id": "002-build-test",
+  "version": 1,
+  "task": "test",
+  "args": {"timeout_s": 600, "jobs": 2},
+  "created_at": "2026-12-13T00:00:00Z",
+  "created_by": "arena"
+}

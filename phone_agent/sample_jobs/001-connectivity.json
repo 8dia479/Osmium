@@ -1,0 +1,8 @@
+{
+  "job_id": "001-connectivity",
+  "version": 1,
+  "task": "connectivity_test",
+  "args": {"timeout_s": 30},
+  "created_at": "2026-12-13T00:00:00Z",
+  "created_by": "arena"
+}
