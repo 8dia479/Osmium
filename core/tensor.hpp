@@ -14,6 +14,22 @@
 
 namespace osmium {
 
+class GradMode {
+public:
+    static bool is_enabled();
+    static void set_enabled(bool v);
+};
+
+class NoGradGuard {
+public:
+    NoGradGuard() : prev_(GradMode::is_enabled()) { GradMode::set_enabled(false); }
+    ~NoGradGuard() { GradMode::set_enabled(prev_); }
+    NoGradGuard(const NoGradGuard&) = delete;
+    NoGradGuard& operator=(const NoGradGuard&) = delete;
+private:
+    bool prev_;
+};
+
 struct TensorImpl;
 class Tensor;
 struct GradFn;
@@ -37,6 +53,8 @@ struct GradFn {
 struct Storage {
     std::vector<float> data; // Phase 1: f32 contiguous CPU storage
     explicit Storage(std::size_t n = 0, float v = 0.0f) : data(n, v) {}
+    ~Storage();
+    std::size_t bytes() const { return data.size() * sizeof(float); }
 };
 
 struct TensorImpl {

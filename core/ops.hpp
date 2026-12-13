@@ -4,6 +4,9 @@
 namespace osmium {
 namespace ops {
 
+void set_num_threads(int n);
+int get_num_threads();
+
 // Elementwise binary (same shape)
 Tensor add(const Tensor& a, const Tensor& b);
 Tensor sub(const Tensor& a, const Tensor& b);

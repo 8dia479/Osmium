@@ -152,3 +152,35 @@ RESULT: PASS
 - GLR is reference unrolled form (not optimized scan kernel).
 - Memory allocator is tracking-only; no pool/mmap/offload.
 - Vulkan/CUDA/ROCm/Intel/NPU backends are not implemented (Vulkan is a skeleton).
+
+## Phase 2 Update (same day, CPU only)
+
+### Additional build
+- `build/bin/test_training_utils` — PASS
+- `build/bin/bench_matmul` — built and run
+
+### Additional tests
+- `test_training_utils`: 3/3 passed, 208 checks
+  - gradient clip norm scaling
+  - NaN/Inf detection
+  - training step with clip + finite guard
+
+### Full suite after Phase 2 changes
+- **7/7 suites passed, 0 failed** (includes previous 6 + training_utils)
+
+### CPU Matmul Benchmark (real measurement, this sandbox)
+Command: `./build/bin/bench_matmul`
+Environment: x86_64, 2 CPU cores
+
+| Size | Threads | Time (ms) | GFLOP/s |
+|---:|---:|---:|---:|
+| 128x128 | 1 | 1.102 | 3.805 |
+| 128x128 | 2 | 0.710 | 5.908 |
+| 256x256 | 1 | 8.947 | 3.750 |
+| 256x256 | 2 | 5.574 | 6.020 |
+| 512x512 | 1 | 78.262 | 3.430 |
+| 512x512 | 2 | 43.613 | 6.155 |
+
+Notes:
+- This is a CPU-only microbenchmark (blocked matmul + std::thread).
+- Not comparable to GPU claims. No CUDA/Vulkan hardware benchmark was run.

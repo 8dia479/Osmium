@@ -10,6 +10,7 @@ bool Runtime::load_checkpoint(const std::string& path, std::vector<ParamRef>& pa
 }
 
 std::vector<int> Runtime::predict_classes(TinyMLP& model, const Tensor& input) {
+    NoGradGuard ng;
     Tensor logits = model.forward(input); // (B,C)
     std::size_t B = logits.shape()[0];
     std::size_t C = logits.shape()[1];
@@ -27,6 +28,7 @@ std::vector<int> Runtime::predict_classes(TinyMLP& model, const Tensor& input) {
 }
 
 std::vector<int> Runtime::predict_next_tokens(OsmiumTinyGLRModel& model, const std::vector<int>& tokens) {
+    NoGradGuard ng;
     Tensor logits = model.forward_tokens(tokens); // (T,V)
     std::size_t T = logits.shape()[0];
     std::size_t V = logits.shape()[1];

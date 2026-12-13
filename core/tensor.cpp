@@ -1,4 +1,5 @@
 #include "tensor.hpp"
+#include "../memory/allocator.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -13,6 +14,16 @@
 
 namespace osmium {
 
+static thread_local bool g_grad_enabled = true;
+bool GradMode::is_enabled() { return g_grad_enabled; }
+void GradMode::set_enabled(bool v) { g_grad_enabled = v; }
+
+Storage::~Storage() {
+    if (!data.empty()) {
+        MemoryManager::instance().record_free(data.size() * sizeof(float));
+    }
+}
+
 TensorImpl::TensorImpl(const Shape& s, DType dt, Device dev, bool req_grad)
     : shape(s), strides(make_strides_contiguous(s)), dtype(dt), device(dev), requires_grad(req_grad) {
     if (dt != DType::F32) {
@@ -22,6 +33,7 @@ TensorImpl::TensorImpl(const Shape& s, DType dt, Device dev, bool req_grad)
         throw std::runtime_error("Phase 1 TensorImpl supports only CPU device");
     }
     storage = std::make_shared<Storage>(numel(), 0.0f);
+    MemoryManager::instance().record_alloc(numel() * sizeof(float));
 }
 
 Tensor Tensor::zeros(const Shape& shape, DType dtype, Device device, bool requires_grad) {

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+#include <atomic>
 
 namespace osmium {
 namespace ops {
@@ -17,7 +19,7 @@ static void ensure_grad(const TensorPtr& t) {
 }
 
 static Tensor make_out(const Shape& shape, bool requires_grad) {
-    return Tensor::zeros(shape, DType::F32, Device::cpu(), requires_grad);
+    return Tensor::zeros(shape, DType::F32, Device::cpu(), GradMode::is_enabled() && requires_grad);
 }
 
 
@@ -138,6 +140,116 @@ Tensor mul_scalar(const Tensor& a, float s) {
     return out;
 }
 
+static std::atomic<int> g_num_threads{1};
+
+void set_num_threads(int n) {
+    if (n < 1) n = 1;
+    g_num_threads.store(n);
+}
+int get_num_threads() { return g_num_threads.load(); }
+
+static inline std::size_t min_sz(std::size_t a, std::size_t b) { return a < b ? a : b; }
+
+static void matmul_blocked_f32(const float* A, const float* B, float* C,
+                               std::size_t M, std::size_t K, std::size_t N) {
+    // Blocked/tiled matmul for cache locality. C must be zeroed.
+    const std::size_t BS = 64;
+    int nthreads = g_num_threads.load();
+    if (nthreads < 1) nthreads = 1;
+    if (static_cast<std::size_t>(nthreads) > M) nthreads = static_cast<int>(M);
+
+    auto worker = [&](std::size_t m_begin, std::size_t m_end) {
+        for (std::size_t i0 = m_begin; i0 < m_end; i0 += BS) {
+            std::size_t imax = min_sz(i0 + BS, m_end);
+            for (std::size_t k0 = 0; k0 < K; k0 += BS) {
+                std::size_t kmax = min_sz(k0 + BS, K);
+                for (std::size_t j0 = 0; j0 < N; j0 += BS) {
+                    std::size_t jmax = min_sz(j0 + BS, N);
+                    for (std::size_t i = i0; i < imax; ++i) {
+                        for (std::size_t k = k0; k < kmax; ++k) {
+                            float av = A[i * K + k];
+                            float* c_row = C + i * N;
+                            const float* b_row = B + k * N;
+                            for (std::size_t j = j0; j < jmax; ++j) {
+                                c_row[j] += av * b_row[j];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if (nthreads == 1 || M < 64) {
+        worker(0, M);
+        return;
+    }
+
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<std::size_t>(nthreads));
+    std::size_t rows_per = (M + static_cast<std::size_t>(nthreads) - 1) / static_cast<std::size_t>(nthreads);
+    for (int t = 0; t < nthreads; ++t) {
+        std::size_t begin = static_cast<std::size_t>(t) * rows_per;
+        std::size_t end = min_sz(begin + rows_per, M);
+        if (begin >= end) break;
+        threads.emplace_back(worker, begin, end);
+    }
+    for (auto& th : threads) th.join();
+}
+
+static void matmul_backward_blocked(const TensorPtr& a_impl, const TensorPtr& b_impl, const TensorPtr& out_impl,
+                                    std::size_t M, std::size_t K, std::size_t N) {
+    const float* go = out_impl->grad->data();
+    // dA = dOut * B^T
+    if (a_impl->requires_grad) {
+        ensure_grad(a_impl);
+        // naive but clear blocked accumulation
+        const std::size_t BS = 64;
+        for (std::size_t i0 = 0; i0 < M; i0 += BS) {
+            std::size_t imax = min_sz(i0 + BS, M);
+            for (std::size_t n0 = 0; n0 < N; n0 += BS) {
+                std::size_t nmax = min_sz(n0 + BS, N);
+                for (std::size_t k0 = 0; k0 < K; k0 += BS) {
+                    std::size_t kmax = min_sz(k0 + BS, K);
+                    for (std::size_t i = i0; i < imax; ++i) {
+                        for (std::size_t n = n0; n < nmax; ++n) {
+                            float g = go[i * N + n];
+                            float* da_row = a_impl->grad->data() + i * K;
+                            for (std::size_t k = k0; k < kmax; ++k) {
+                                da_row[k] += g * b_impl->data()[k * N + n];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // dB = A^T * dOut
+    if (b_impl->requires_grad) {
+        ensure_grad(b_impl);
+        const std::size_t BS = 64;
+        for (std::size_t k0 = 0; k0 < K; k0 += BS) {
+            std::size_t kmax = min_sz(k0 + BS, K);
+            for (std::size_t i0 = 0; i0 < M; i0 += BS) {
+                std::size_t imax = min_sz(i0 + BS, M);
+                for (std::size_t n0 = 0; n0 < N; n0 += BS) {
+                    std::size_t nmax = min_sz(n0 + BS, N);
+                    for (std::size_t k = k0; k < kmax; ++k) {
+                        float* db_row = b_impl->grad->data() + k * N;
+                        for (std::size_t i = i0; i < imax; ++i) {
+                            float av = a_impl->data()[i * K + k];
+                            const float* go_row = go + i * N;
+                            for (std::size_t n = n0; n < nmax; ++n) {
+                                db_row[n] += av * go_row[n];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 Tensor matmul(const Tensor& a, const Tensor& b) {
     check_cpu_f32(a, "matmul"); check_cpu_f32(b, "matmul");
     if (a.ndim() != 2 || b.ndim() != 2) throw std::runtime_error("matmul: Phase 1 supports 2D tensors only");
@@ -147,15 +259,7 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
     std::size_t N = b.shape()[1];
     if (K != K2) throw std::runtime_error("matmul: inner dimensions mismatch");
     Tensor out = make_out({M, N}, a.requires_grad() || b.requires_grad());
-    // Naive O(M*N*K) CPU matmul - clear and correct (Phase 1 baseline).
-    for (std::size_t m = 0; m < M; ++m) {
-        for (std::size_t k = 0; k < K; ++k) {
-            float av = a.data()[m * K + k];
-            for (std::size_t n = 0; n < N; ++n) {
-                out.data()[m * N + n] += av * b.data()[k * N + n];
-            }
-        }
-    }
+    matmul_blocked_f32(a.data(), b.data(), out.data(), M, K, N);
     if (out.requires_grad()) {
         auto out_impl = out.impl_ptr();
         auto a_impl = a.impl_ptr();
@@ -165,32 +269,7 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
         fn->inputs.push_back(Edge{a_impl, a_impl->grad_fn});
         fn->inputs.push_back(Edge{b_impl, b_impl->grad_fn});
         fn->backward = [a_impl, b_impl, out_impl, M, K, N](const Tensor&) {
-            const float* go = out_impl->grad->data();
-            // dA = dOut * B^T
-            if (a_impl->requires_grad) {
-                ensure_grad(a_impl);
-                for (std::size_t m = 0; m < M; ++m) {
-                    for (std::size_t k = 0; k < K; ++k) {
-                        float sumv = 0.0f;
-                        for (std::size_t n = 0; n < N; ++n) {
-                            sumv += go[m * N + n] * b_impl->data()[k * N + n];
-                        }
-                        a_impl->grad->data()[m * K + k] += sumv;
-                    }
-                }
-            }
-            // dB = A^T * dOut
-            if (b_impl->requires_grad) {
-                ensure_grad(b_impl);
-                for (std::size_t k = 0; k < K; ++k) {
-                    for (std::size_t m = 0; m < M; ++m) {
-                        float av = a_impl->data()[m * K + k];
-                        for (std::size_t n = 0; n < N; ++n) {
-                            b_impl->grad->data()[k * N + n] += av * go[m * N + n];
-                        }
-                    }
-                }
-            }
+            matmul_backward_blocked(a_impl, b_impl, out_impl, M, K, N);
         };
         out_impl->grad_fn = fn;
     }
@@ -413,7 +492,7 @@ Tensor neg(const Tensor& a) {
 
 Tensor sum(const Tensor& a) {
     check_cpu_f32(a, "sum");
-    Tensor out = Tensor::scalar(0.0f, a.requires_grad());
+    Tensor out = Tensor::scalar(0.0f, GradMode::is_enabled() && a.requires_grad());
     float s = 0.0f;
     for (std::size_t i=0;i<a.numel();++i) s += a.data()[i];
     out.data()[0] = s;
@@ -551,7 +630,7 @@ Tensor cross_entropy_indices(const Tensor& logits, const std::vector<int>& targe
     if (logits.ndim() != 2) throw std::runtime_error("cross_entropy_indices: logits must be (B,C)");
     std::size_t B = logits.shape()[0], C = logits.shape()[1];
     if (targets.size() != B) throw std::runtime_error("cross_entropy_indices: targets size mismatch");
-    Tensor out = Tensor::scalar(0.0f, logits.requires_grad());
+    Tensor out = Tensor::scalar(0.0f, GradMode::is_enabled() && logits.requires_grad());
     // compute per-sample negative log softmax
     double loss_sum = 0.0;
     std::vector<float> probs(B * C, 0.0f);
@@ -598,7 +677,7 @@ Tensor cross_entropy(const Tensor& logits, const Tensor& targets_one_hot) {
     check_same_shape(logits, targets_one_hot, "cross_entropy");
     if (logits.ndim() != 2) throw std::runtime_error("cross_entropy: expects 2D");
     std::size_t B = logits.shape()[0], C = logits.shape()[1];
-    Tensor out = Tensor::scalar(0.0f, logits.requires_grad());
+    Tensor out = Tensor::scalar(0.0f, GradMode::is_enabled() && logits.requires_grad());
     double loss_sum = 0.0;
     std::vector<float> probs(B*C, 0.0f);
     for (std::size_t b=0;b<B;++b) {

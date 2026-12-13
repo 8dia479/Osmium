@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <stdexcept>
@@ -111,7 +112,7 @@ GLRBlock::GLRBlock(std::size_t dim, std::size_t hidden_dim, float eps, uint64_t 
 static Tensor row_at(const Tensor& x, std::size_t row) {
     // x: (T,D) -> (1,D)
     std::size_t D = x.shape()[1];
-    Tensor out = Tensor::zeros({1,D}, DType::F32, Device::cpu(), x.requires_grad());
+    Tensor out = Tensor::zeros({1,D}, DType::F32, Device::cpu(), GradMode::is_enabled() && x.requires_grad());
     std::copy(x.data() + row*D, x.data() + (row+1)*D, out.data());
     if (x.requires_grad()) {
         auto out_impl = out.impl_ptr();
@@ -133,7 +134,8 @@ static Tensor concat_rows(const std::vector<Tensor>& rows) {
     if (rows.empty()) throw std::runtime_error("concat_rows: empty");
     std::size_t T = rows.size();
     std::size_t D = rows[0].shape()[1];
-    Tensor out = Tensor::zeros({T,D}, DType::F32, Device::cpu(), true);
+    bool rg = GradMode::is_enabled() && std::any_of(rows.begin(), rows.end(), [](const Tensor& r){ return r.requires_grad(); });
+    Tensor out = Tensor::zeros({T,D}, DType::F32, Device::cpu(), rg);
     for (std::size_t t=0;t<T;++t) std::copy(rows[t].data(), rows[t].data()+D, out.data()+t*D);
     // Wire backward
     auto out_impl = out.impl_ptr();

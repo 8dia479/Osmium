@@ -3,8 +3,8 @@
 namespace osmium {
 
 MemoryManager& MemoryManager::instance() {
-    static MemoryManager mm;
-    return mm;
+    static MemoryManager* mm = new MemoryManager();
+    return *mm;
 }
 
 void MemoryManager::record_alloc(std::size_t bytes) {

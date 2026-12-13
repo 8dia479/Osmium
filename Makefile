@@ -1,6 +1,6 @@
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -pedantic -I.
-LDFLAGS ?=
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -pedantic -I. -pthread
+LDFLAGS ?= -pthread
 
 SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp
 SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
