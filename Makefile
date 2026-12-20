@@ -2,7 +2,7 @@ CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -pedantic -I. -pthread
 LDFLAGS ?= -pthread
 
-SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp core/quant.cpp
+SRC_CORE := core/tensor.cpp core/ops.cpp core/backend.cpp core/quant.cpp core/obsidian.cpp
 SRC_BACKEND := backend/cpu/cpu_backend.cpp backend/vulkan/vulkan_backend.cpp
 SRC_MEM := memory/allocator.cpp memory/mmap.cpp
 SRC_ARCH := architecture/model.cpp architecture/arch_compare.cpp
@@ -17,6 +17,7 @@ OBJ_DIR := build/obj
 BIN_DIR := build/bin
 
 OBJS := $(SRC_ALL:%.cpp=$(OBJ_DIR)/%.o)
+DEPFILES := $(OBJS:.o=.d)
 
 TEST_SRCS := $(wildcard tests/test_*.cpp)
 TEST_BINS := $(TEST_SRCS:tests/%.cpp=$(BIN_DIR)/%)
@@ -26,6 +27,7 @@ EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.cpp=$(BIN_DIR)/%)
 
 BENCH_SRCS := $(wildcard benchmarks/*.cpp)
 BENCH_BINS := $(BENCH_SRCS:benchmarks/%.cpp=$(BIN_DIR)/%)
+DEPS := $(DEPFILES) $(BIN_DIR)/osmium_train_tiny.d $(TEST_BINS:%=%.d) $(EXAMPLE_BINS:%=%.d) $(BENCH_BINS:%=%.d)
 
 .PHONY: all dirs clean test examples benchmarks
 
@@ -36,22 +38,22 @@ dirs:
 
 $(OBJ_DIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
 # Example binaries
 $(BIN_DIR)/osmium_train_tiny: examples/train_tiny.cpp $(OBJS) | dirs
-	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -MF $@.d -MT $@ $< $(OBJS) $(LDFLAGS) -o $@
 
 $(BIN_DIR)/train_%: examples/train_%.cpp $(OBJS) | dirs
-	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -MF $@.d -MT $@ $< $(OBJS) $(LDFLAGS) -o $@
 
 # Generic test binaries
 $(BIN_DIR)/test_%: tests/test_%.cpp $(OBJS) | dirs
-	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -MF $@.d -MT $@ $< $(OBJS) $(LDFLAGS) -o $@
 
 # Generic benchmark binaries
 $(BIN_DIR)/bench_%: benchmarks/bench_%.cpp $(OBJS) | dirs
-	$(CXX) $(CXXFLAGS) $< $(OBJS) $(LDFLAGS) -o $@
+	$(CXX) $(CXXFLAGS) -MMD -MP -MF $@.d -MT $@ $< $(OBJS) $(LDFLAGS) -o $@
 
 examples: dirs $(BIN_DIR)/osmium_train_tiny
 
@@ -72,6 +74,8 @@ test: all
 
 clean:
 	rm -rf build
+
+-include $(DEPS)
 
 print-%:
 	@echo $*=$($*)

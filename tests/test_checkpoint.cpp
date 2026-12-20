@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cmath>
+#include <fstream>
 #include <vector>
 
 using namespace osmium;
@@ -69,6 +70,46 @@ OSMIUM_TEST(checkpoint_restore_preserves_inference) {
     Tensor logits_after = model2.forward(x);
     for (std::size_t i=0;i<logits_before.numel();++i) {
         CHECK_NEAR(logits_before.data()[i], logits_after.data()[i], 1e-5f);
+    }
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_save_rejects_unsupported_metadata_version) {
+    TinyMLP model(2, 4, 2, 17);
+    auto params = model.parameters();
+    CheckpointMeta meta;
+    meta.version = 2;
+    CHECK(!save_checkpoint("/tmp/osmium_invalid_version.ckpt", params, meta));
+    std::remove("/tmp/osmium_invalid_version.ckpt");
+    std::remove("/tmp/osmium_invalid_version.ckpt.tmp");
+}
+
+OSMIUM_TEST(checkpoint_rejects_truncation_without_partial_mutation) {
+    TinyMLP source(2, 4, 2, 17);
+    auto src_params = source.parameters();
+    const std::string path = "/tmp/osmium_test_corrupt_checkpoint.bin";
+    CHECK(save_checkpoint(path, src_params));
+
+    TinyMLP target(2, 4, 2, 99);
+    auto dst_params = target.parameters();
+    std::vector<float> before;
+    for (const auto& p : dst_params)
+        before.insert(before.end(), p.tensor.data(), p.tensor.data() + p.tensor.numel());
+
+    // Remove payload bytes so the loader must reject the file before applying data.
+    std::ifstream in(path, std::ios::binary);
+    std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    CHECK(bytes.size() > 1);
+    bytes.resize(bytes.size() - 1);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+
+    CHECK(!load_checkpoint(path, dst_params));
+    std::size_t offset = 0;
+    for (const auto& p : dst_params) {
+        for (std::size_t i=0;i<p.tensor.numel();++i) CHECK_NEAR(p.tensor.data()[i], before[offset++], 0.0f);
     }
     std::remove(path.c_str());
 }

@@ -194,3 +194,48 @@
 - Quantized INT8/INT4 kernels not SIMD-optimized; INT4 arithmetic is unpacked reference path.
 - GGUF/safetensors support is minimal subset (F32-focused), not full spec parity.
 - Next: SIMD/int8 kernel experiments, GGUF metadata/tensor-type expansion, larger real corpus run, Android/Termux on-device execution evidence via job agent.
+
+## Mission: Osmium 1B Training / Obsidian (current development pass, 2026-12-13 UTC)
+
+### Branch/starting point and repository integrity
+- Active branch: `arena/d133ffb1-osmium`; fetched `origin/arena/d133ffb1-osmium` at `1e8466f` (which contains earlier Mission 4 commits) and confirmed the original working tree matched that remote snapshot exactly.
+- Local checkout initially had base HEAD `95881fa` with the populated code present as untracked files. Backed up the workspace to `/tmp/osmium_backup_ws`, compared it recursively against the fetched remote branch, confirmed identical content, then fast-forwarded current branch to remote `1e8466f`; no content was lost or overwritten. No branch switch/reset of user modifications (none existed) or force push.
+- CPU environment: x86_64 Intel Xeon @2.60GHz, 2 vCPUs, 3.8GiB RAM, g++12.2; no `nvcc`, `nvidia-smi`, NVIDIA device nodes, Vulkan tools, or `/dev/dri`.
+
+### Existing code survey
+- Read and assessed tensor/autograd, CPU F32 ops, backend registry, Vulkan skeleton, optimizer/trainer/checkpoint, tokenizer/streaming loader, GLR, quantization, mmap/memory tracker, safetensors/GGUF, two-process distributed reference, tests and Makefile.
+- CUDA device storage/operators/autograd are absent; Vulkan backend reports unavailable. Existing auto-gradient/checkpointing/quantization/streaming components are CPU-only. Existing trainer checkpoint saves model parameters/meta only; optimizer moments, scheduler state, data cursor and RNG are NOT checkpointed. Thus prior example verifies model-weight reload, not exact training-state resume.
+
+### Implemented this pass
+1. **Shape/tensor overflow safety:** `core/shape.hpp` now checked-add/multiply for numel and contiguous strides; empty shapes return zero strides without overflowing. Tests cover overflowing extents and empty tensors with large extents.
+2. **Checkpoint hardening:** `training/checkpoint.cpp` rejects unsupported format versions/nonfinite loss, checks file/header/name/dim/count/shape/payload bounds, rejects duplicate parameter names and trailing data, validates all target shapes before mutation, and saves via temporary file + rename. Added truncation/no-partial-mutation and unsupported-version tests. This does not add optimizer/scheduler/data/RNG state.
+3. **Obsidian CPU research prototype:** new `core/obsidian.hpp/.cpp` implements signed symmetric groupwise quantization with 2/3/4/6/8-bit packed values, per-group scale, adaptive selection using measured group RMSE vs relative RMS budget, malformed metadata validation, decompression and packed decode-on-the-fly CPU matvec. No GPU kernel, serialization format, codebook/residual path or real-model quality evaluation.
+4. **Benchmarks/docs:** added `benchmarks/bench_obsidian.cpp`, `OBSIDIAN.md`, `BENCHMARKS.md`, `benchmarks/estimate_training.py`, `scripts/gpu_probe.sh`, and replaced stale roadmap with measured implementation state in `ROADMAP.md`.
+5. **Makefile correctness:** added compiler-generated dependency files (`-MMD -MP`) for objects and executable targets; avoids using stale objects after header changes. A full clean rebuild generated/checks these depfiles.
+
+### Validation and failure analysis
+- Baseline before edits: `make -j2 all && make test` PASS 17/17.
+- An incremental run immediately after changing the inline shape helper failed one new stride test because the old Makefile did not track header dependencies and reused stale `tensor.o`. Added dependency tracking; clean rebuild reproduced correct code and passed. No tests were removed/relaxed.
+- Final after the implementation in this pass: clean `make -j2 all`, `make test` PASS **18/18 test binaries, 0 failed**. `make -j2 benchmarks` and `make -j2 build/bin/train_streaming` also built successfully. `test_obsidian` 5/5 (now 21 checks); `test_checkpoint` 5/5 (new invalid-version and truncation transactional tests).
+- Benchmark command: `make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`.
+  - CPU/synthetic only, group size 128, candidate widths 2/3/4/6/8, relative RMSE threshold 0.035.
+  - 256x256: 6b=64,128 elems, 8b=1,408; packed payload 49,504B; metadata objects 20,480B; in-memory estimate 69,984B vs FP32 262,144B (3.75x total ratio); MSE 2.69073951e-7; max abs 0.0012616; quantized matvec 1.4128ms vs FP32 0.2208ms.
+  - 1024x1024: 6b=1,029,888, 8b=18,688; payload 791,104B; metadata 327,680B; total estimate 1,118,784B vs FP32 4,194,304B (3.75x); MSE 2.71881362e-7; max abs 0.0013819; packed matvec 15.8931ms vs FP32 2.9670ms.
+  - Existing symmetric packed INT4 comparison on these same synthetic weights: 256x256 MSE 1.09399407e-5 / 32,776B; 1024x1024 MSE 1.74358411e-5 / 524,296B. Obsidian prototype trades more storage and much slower CPU matvec for lower synthetic MSE. **Does not meet target compression; not a model quality result.**
+- 1B estimate command `./benchmarks/estimate_training.py`: for 1B params, 20B tokens, 6h: 925,925 tokens/s required; ~1.2e20 FLOPs at assumption 6NT; ~5.56e15 sustained FLOP/s; simple FP32 Adam weights+grad+moments 16GB decimal (BF16 weights/grads + FP32 moments 12GB), excluding activations/workspaces. Arithmetic only, not device benchmark.
+- GPU probe `bash scripts/gpu_probe.sh`: no nvidia-smi/nvcc/GPU nodes/Vulkan tool; accurately reports CUDA unimplemented and Vulkan skeleton.
+
+### Current limitations / explicit no-claims
+- RTX 3060 1B/20B/6h target remains unmeasured and unachieved/unverified. No CUDA backend or GPU compute path exists, and current dense model is a CPU reference GLR architecture, not a validated 1B Transformer training implementation.
+- Current streaming train checkpoint has weights+meta only, not exact optimizer/scheduler/data/RNG resume.
+- Obsidian remains a CPU prototype that is slower and larger-in-memory than the existing INT4 in the synthetic benchmark; no Q2/Q3 comparison on an actual model, no perplexity, no task accuracy, no generation quality, no GPU direct execution.
+- No MoE routing/paging/offload runtime yet.
+- Current sandbox CPU measurements are not RTX3060/Mobile measurements.
+
+### Next work
+1. Implement versioned full training-state checkpoint (optimizer moments/step, scheduler, data cursor/RNG) and exact split-run-vs-uninterrupted test.
+2. Add proper parameterized dense decoder/model config, numerical gradchecks, benchmark/perf baselines and make CI-friendly target structure.
+3. Continue CUDA backend source/tooling preparation without claiming compile/runtime success until CUDA is available; first verify storage/ops interface before kernels.
+4. Expand Obsidian baseline comparisons/real-model evaluation data workflow; reject or revise current adaptive scheme based on memory+latency results.
+5. Design MoE router/expert paging around measurable explicit host/device budget once tensor/device abstraction exists.
+6. Keep 1B/20B/6h as target until an actual RTX 3060 run verifies throughput, validation, peak VRAM/RAM, checkpoint resume.
