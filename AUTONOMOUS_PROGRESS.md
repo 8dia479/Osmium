@@ -250,3 +250,9 @@
 - Real streaming run with v2: clean run 120 steps final val loss 0.83174, 2,155 tok/s overall, peak RSS 8,164KB, peak tensor bytes 1,306,892; resumed from step 120 with derived cursor 3,840 tokens and restored AdamW state, continued to step 240 (step-240 val loss 0.57275), 2,352 tok/s overall, peak RSS 8,420KB. v2 re-load verified at step 240. This is a tiny CPU experiment, not scale evidence.
 - Remaining: scheduler state, generic sampler/data cursor and RNG are not serialized. The example's cursor derivation applies only to fixed-order deterministic data/no dropout.
 - The clean validation immediately before optimizer-state changes passed 18/18. After the continuation, targeted checkpoint/trainer tests passed, then `make -j2 all && make test` passed 18/18 test binaries (**16,016 checks**, 0 failed); dependency tracking rebuilt changed headers correctly. Benchmarks and the streaming example built without warnings; two-part streaming run and v2 re-load completed.
+
+### GLR 1B sizing groundwork (formula only)
+- Added `glr_model_parameter_count(const GLRConfig&)` using checked arithmetic and tested against an actually allocated small GLR model parameter total (`test_glr` now 4/4, 147 checks).
+- Added `benchmarks/estimate_glr_model.py` and `BENCHMARKS.md` architecture sizing section. Current GLR shape config vocab=32,000, dim=1,536, hidden=6,144, layers=22 yields exactly 980,783,616 parameters; FP32 weights 3.923 GB decimal, naive FP32 Adam weights+grad+two moments 15.693 GB before activations. The script does not allocate/train the model; this is not a scalable Transformer or 1B run claim.
+- Command verified: `./benchmarks/estimate_glr_model.py`.
+- Final final clean `make clean && make -j2 all && make test` PASS 18/18 binaries, 16,017 checks, 0 failed; `make -j2 benchmarks` and `make -j2 build/bin/train_streaming` build cleanly with 0 warnings.

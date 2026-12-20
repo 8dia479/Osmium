@@ -40,6 +40,17 @@ OSMIUM_TEST(glr_block_backward_has_grads) {
     CHECK(any_nonzero);
 }
 
+OSMIUM_TEST(glr_parameter_count_matches_allocated_model) {
+    GLRConfig cfg;
+    cfg.vocab_size = 23; cfg.dim = 12; cfg.hidden_dim = 29; cfg.num_layers = 3;
+    std::size_t estimate = glr_model_parameter_count(cfg);
+    OsmiumTinyGLRModel model(cfg);
+    std::size_t actual = 0;
+    for (const auto& p : model.parameters()) actual += p.tensor.numel();
+    CHECK(estimate == actual);
+    std::cout << "  GLR exact parameter count=" << estimate << "\n";
+}
+
 OSMIUM_TEST(glr_tiny_lm_forward_and_train_step) {
     GLRConfig cfg;
     cfg.vocab_size = 16;

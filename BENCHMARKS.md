@@ -11,6 +11,12 @@ All numbers below are measurements from the described CPU sandbox, unless explic
 
 Run `bash scripts/gpu_probe.sh` on the future target PC to inventory the GPU/toolchain. The probe does not itself verify Osmium CUDA support.
 
+## Current GLR architecture sizing (formula only)
+
+Command: `./benchmarks/estimate_glr_model.py`.
+
+For the illustrative configuration vocab=32,000, dim=1,536, hidden=6,144, layers=22, the exact current GLR tensor-shape formula yields **980,783,616 parameters**. F32 weights alone are 3.923 GB decimal; a basic FP32 Adam weight+gradient+two-moment estimate is 15.693 GB before activations. The script does not instantiate or train this model. This GLR architecture is the repository's recurrent reference model, not evidence of a validated Transformer or a 1B training path.
+
 ## 1B / 20B-token / six-hour target arithmetic
 
 Command: `./benchmarks/estimate_training.py` (Python 3 standard library only). Defaults: 1,000,000,000 parameters, 20,000,000,000 tokens, six hours.

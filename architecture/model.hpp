@@ -77,6 +77,9 @@ struct GLRConfig {
     float eps = 1e-5f;
 };
 
+// Exact parameter-count estimate from the current GLR implementation; does not allocate tensors.
+std::size_t glr_model_parameter_count(const GLRConfig& cfg);
+
 class GLRBlock : public Module {
 public:
     GLRBlock(std::size_t dim, std::size_t hidden_dim, float eps = 1e-5f, uint64_t seed = 42);

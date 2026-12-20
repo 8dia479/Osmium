@@ -94,6 +94,22 @@ std::vector<ParamRef> RMSNorm::parameters() { return {{"weight", weight}}; }
 
 // ---- GLR Block ----
 
+std::size_t glr_model_parameter_count(const GLRConfig& cfg) {
+    if (cfg.vocab_size == 0 || cfg.dim == 0 || cfg.hidden_dim == 0 || cfg.num_layers == 0)
+        throw std::invalid_argument("glr_model_parameter_count: dimensions and layer count must be positive");
+    const std::size_t d2 = checked_mul_size(cfg.dim, cfg.dim, "GLR parameter count");
+    const std::size_t dh = checked_mul_size(cfg.dim, cfg.hidden_dim, "GLR parameter count");
+    const std::size_t per_layer = checked_add_size(
+        checked_add_size(checked_mul_size(5, d2, "GLR parameter count"),
+                         checked_mul_size(3, dh, "GLR parameter count"), "GLR parameter count"),
+        checked_mul_size(3, cfg.dim, "GLR parameter count"), "GLR parameter count");
+    const std::size_t embedding_and_head = checked_mul_size(
+        2, checked_mul_size(cfg.vocab_size, cfg.dim, "GLR parameter count"), "GLR parameter count");
+    return checked_add_size(
+        checked_add_size(embedding_and_head, cfg.dim, "GLR parameter count"),
+        checked_mul_size(cfg.num_layers, per_layer, "GLR parameter count"), "GLR parameter count");
+}
+
 GLRBlock::GLRBlock(std::size_t dim, std::size_t hidden_dim, float eps, uint64_t seed)
     : dim_(dim), hidden_(hidden_dim), eps_(eps) {
     w_r = xavier(dim, dim, {dim, dim}, seed + 1);

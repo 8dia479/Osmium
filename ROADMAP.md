@@ -51,7 +51,8 @@ The current prototype is not the finished algorithm; synthetic run currently und
 
 ## Phase 6 — Scale tests
 
-- [ ] Define parameterized dense decoder architecture and tokenizer/data format before scaling ladder.
+- [x] Add exact GLR parameter-count formula and allocation-free sizing script; a 980,783,616-parameter shape config is now recorded (formula only).
+- [ ] Define/validate scalable dense decoder architecture and tokenizer/data format before training ladder.
 - [ ] 10M, 100M, 300M, 500M, 1B stepwise tests with loss stability, tokens/s, memory, and exact resume.
 - [ ] Reproducible 20B-token RTX 3060 benchmark protocol.
 
