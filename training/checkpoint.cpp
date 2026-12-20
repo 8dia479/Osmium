@@ -1,6 +1,5 @@
 #include "checkpoint.hpp"
 
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -85,9 +84,15 @@ static bool save_checkpoint_impl(const std::string& path,
         params.size() > std::numeric_limits<std::uint32_t>::max() ||
         ((meta.version >= 2) != (optimizer_state != nullptr)) ||
         ((meta.version == 3) != (resume_state != nullptr))) return false;
-    const std::string tmp_path = path + ".tmp";
+    std::string tmp_pattern = path + ".tmp.XXXXXX";
+    std::vector<char> tmp_name(tmp_pattern.begin(),tmp_pattern.end());
+    tmp_name.push_back('\0');
+    int tmp_fd = ::mkstemp(tmp_name.data());
+    if (tmp_fd < 0) return false;
+    ::close(tmp_fd);
+    const std::string tmp_path(tmp_name.data());
     std::ofstream f(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!f) return false;
+    if (!f) { std::remove(tmp_path.c_str()); return false; }
     const char magic[8] = {'O','S','M','C','H','K','1','\0'};
     f.write(magic, 8);
     write_u32(f, meta.version);
@@ -192,7 +197,8 @@ static bool load_checkpoint_impl(const std::string& path,
                                  std::vector<ParamRef>& params,
                                  CheckpointMeta* meta_out,
                                  std::vector<uint8_t>* optimizer_state_out,
-                                 TrainingResumeState* resume_out) {
+                                 TrainingResumeState* resume_out,
+                                 const TrainingResumeRequirements* requirements) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
     f.seekg(0, std::ios::end);
@@ -210,7 +216,7 @@ static bool load_checkpoint_impl(const std::string& path,
     if ((meta.version < 1 || meta.version > 3) || step > std::numeric_limits<std::size_t>::max() || !std::isfinite(meta.loss)) return false;
     if (meta.version == 3) {
         uint64_t payload_len=0;
-        if (!verify_v3_checksum(path, payload_len) || payload_len > file_size) return false;
+        if (!verify_v3_checksum(path, payload_len) || payload_len < 28 || payload_len > file_size) return false;
         file_size = payload_len;
         f.clear(); f.seekg(28, std::ios::beg);
     }
@@ -312,6 +318,11 @@ static bool load_checkpoint_impl(const std::string& path,
     if (parsed_end < 0 || static_cast<uint64_t>(parsed_end) != file_size) return false;
     if (meta.version != 3 && f.peek() != std::char_traits<char>::eof()) return false;
 
+    if (requirements && (meta.version != 3 ||
+        resume.dataset_identity != requirements->dataset_identity ||
+        resume.data_ordering != requirements->data_ordering ||
+        resume.training_config != requirements->training_config)) return false;
+
     // Validate all target shapes before mutating any parameter (transactional load).
     for (const auto& p : params) {
         if (!p.tensor.defined()) continue;
@@ -338,7 +349,7 @@ static bool load_checkpoint_impl(const std::string& path,
 bool load_checkpoint(const std::string& path,
                      std::vector<ParamRef>& params,
                      CheckpointMeta* meta_out) {
-    return load_checkpoint_impl(path, params, meta_out, nullptr, nullptr);
+    return load_checkpoint_impl(path, params, meta_out, nullptr, nullptr, nullptr);
 }
 
 bool load_training_checkpoint(const std::string& path,
@@ -354,7 +365,7 @@ bool load_training_checkpoint(const std::string& path,
         old_values.emplace_back();
         if (p.tensor.defined()) old_values.back().assign(p.tensor.data(), p.tensor.data() + p.tensor.numel());
     }
-    if (!load_checkpoint_impl(path, params, &meta, &optimizer_state, nullptr)) return false;
+    if (!load_checkpoint_impl(path, params, &meta, &optimizer_state, nullptr, nullptr)) return false;
     if (!optimizer.load_state(optimizer_state)) {
         for (std::size_t i=0;i<params.size();++i)
             if (params[i].tensor.defined() && !old_values[i].empty())
@@ -394,7 +405,8 @@ bool load_training_checkpoint_v3(const std::string& path,
                                  Optimizer& optimizer,
                                  LRScheduler* scheduler,
                                  TrainingResumeState& resume_out,
-                                 CheckpointMeta* meta_out) {
+                                 CheckpointMeta* meta_out,
+                                 const TrainingResumeRequirements* requirements) {
     std::vector<uint8_t> optimizer_state;
     TrainingResumeState resume;
     CheckpointMeta meta;
@@ -406,7 +418,7 @@ bool load_training_checkpoint_v3(const std::string& path,
     }
     const std::vector<uint8_t> old_optimizer = optimizer.save_state();
     const std::vector<uint8_t> old_scheduler = scheduler ? scheduler->save_state() : std::vector<uint8_t>{};
-    if (!load_checkpoint_impl(path, params, &meta, &optimizer_state, &resume)) return false;
+    if (!load_checkpoint_impl(path, params, &meta, &optimizer_state, &resume, requirements)) return false;
     if (meta.version != 3) {
         for (std::size_t i=0;i<params.size();++i) if (params[i].tensor.defined() && !old_values[i].empty())
             std::copy(old_values[i].begin(), old_values[i].end(), params[i].tensor.data());

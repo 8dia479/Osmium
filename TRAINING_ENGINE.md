@@ -94,7 +94,11 @@ Binary file (`OSMCHK1\0` magic):
    - numel (u64)
    - float32 data
 
-Restore matches parameters by name and validates shape/numel.
+Restore matches parameters by name and validates shape/numel. Version 2 adds optimizer state. Version 3 adds optimizer/schema, built-in scheduler state, global completed step, epoch and cursor, sampler/order identifier, dataset identity, train-config identity, caller-provided opaque CPU/GPU RNG blobs, optional accumulated gradients, scaler metadata, FNV-1a corruption checksum, and temp-file/fsync/rename save semantics. Built-in schedulers persist their configuration; custom schedulers must implement state serialization.
+
+For safer resume, `TrainingResumeRequirements` supplies exact expected dataset/order/config identities; the loader compares these before mutating model parameters or optimizer state. `Trainer::next_step_index()` returns the completed optimizer-update count and is the next zero-based step index for continuation. Its split-run test matches uninterrupted parameters with a restored optimizer and scheduler.
+
+Limits: RNG blobs are opaque and application-owned; this library does not restore arbitrary RNG engines automatically. Scaler fields are metadata only—there is no mixed-precision scaler. Data sampler/cursor restoration is still caller-owned. Trainer periodic autosave occurs after optimizer steps, not mid-microbatch.
 
 ## 6. Verified Training Result (actual)
 
@@ -114,18 +118,17 @@ See `TEST_REPORT.md` for full outputs.
 
 ## 7. Training Stability / Limitations
 
-- Float32 only.
-- No gradient clipping.
-- No NaN/Inf guards yet.
-- No mixed precision loss scaling.
-- Recurrence is unrolled in Python-like graph style (correct but not optimized).
-- No batching/data loader abstraction.
+- Tensor storage and autograd remain host F32 only; reserved F16 dtype is not an implemented storage path.
+- Gradient clipping, finite-value checks, gradient accumulation, microbatch splitting, schedulers and streaming data examples exist and have CPU tests.
+- Mixed precision and loss scaling are not implemented; checkpoint scaler values are metadata only.
+- GLR recurrence is a correctness-oriented CPU reference with a dynamic autograd graph, not a fused scan kernel.
+- No GPU training dispatch, optimizer offload, tensor/model sharding, or memory-budgeted training runtime.
+- General exact replay still depends on application-supplied data, config, and RNG restoration; see v3 limits above.
 
 ## 8. Next Training Work
 
-1. Add gradient clipping and NaN detection.
-2. Add gradient accumulation.
-3. Add LR scheduler.
-4. Add mixed precision path (FP16/BF16 where backend supports).
-5. Add fused kernels for GLR scan.
-6. Add dataset/tokenizer pipeline.
+1. Implement device-aware Tensor storage/dispatch, CUDA autograd and optimizer integration; compile and verify on a real CUDA host before performance claims.
+2. Implement tested mixed-precision storage/compute and actual loss scaling only when the backend supports it.
+3. Develop fused GLR scan/matmul/optimizer kernels and measure against CPU reference.
+4. Add trained-model activation/output distortion and held-out quality evaluations for quantized paths.
+5. Validate staged model sizes and the 20B-token target on the actual RTX 3060; do not substitute estimates for measurements.

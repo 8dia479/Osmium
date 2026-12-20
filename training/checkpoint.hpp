@@ -12,6 +12,14 @@ struct CheckpointMeta {
     float loss = 0.0f;
 };
 
+// Exact external identity constraints checked before any model/optimizer mutation.
+// Set these from the currently selected dataset, ordering/sampler and normalized train config.
+struct TrainingResumeRequirements {
+    std::string dataset_identity;
+    std::string data_ordering;
+    std::string training_config;
+};
+
 struct TrainingResumeState {
     std::size_t global_step = 0;
     std::size_t epoch = 0;
@@ -64,6 +72,7 @@ bool load_training_checkpoint_v3(const std::string& path,
                                  Optimizer& optimizer,
                                  LRScheduler* scheduler,
                                  TrainingResumeState& resume,
-                                 CheckpointMeta* meta_out = nullptr);
+                                 CheckpointMeta* meta_out = nullptr,
+                                 const TrainingResumeRequirements* requirements = nullptr);
 
 } // namespace osmium

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -209,8 +210,15 @@ public:
     void set_base_lr(float lr) { base_lr_ = lr; current_lr_ = lr; }
     void set_resume_state(const TrainingResumeState& state) { resume_state_ = state; }
     const TrainingResumeState& resume_state() const { return resume_state_; }
+    // The next zero-based train_step index; global_step counts completed optimizer updates.
+    std::size_t next_step_index() const { return resume_state_.global_step; }
     bool load_training_state(const std::string& path) {
         if (!load_training_checkpoint_v3(path, params_, opt_, mutable_lr_sched_, resume_state_)) return false;
+        current_lr_ = opt_.get_lr();
+        return true;
+    }
+    bool load_training_state(const std::string& path, const TrainingResumeRequirements& requirements) {
+        if (!load_training_checkpoint_v3(path, params_, opt_, mutable_lr_sched_, resume_state_, nullptr, &requirements)) return false;
         current_lr_ = opt_.get_lr();
         return true;
     }
@@ -224,6 +232,8 @@ public:
                            std::size_t tokens_in_step,
                            std::size_t step_index) {
         if (microbatches.empty()) throw std::runtime_error("Trainer: no microbatches");
+        if (step_index == std::numeric_limits<std::size_t>::max())
+            throw std::overflow_error("Trainer: step index cannot be incremented");
         if (cfg_.grad_accum_steps > 0 && microbatches.size() != cfg_.grad_accum_steps) {
             // allow mismatch but warn by using actual count
         }
@@ -261,6 +271,7 @@ public:
         prof_.begin_optim();
         opt_.step();
         prof_.end_optim();
+        resume_state_.global_step = step_index + 1;
 
         float avg_loss = loss_sum / static_cast<float>(microbatches.size());
         StepMetrics m = prof_.end_step(step_index, avg_loss, grad_norm, tokens_in_step, lr);
@@ -268,8 +279,9 @@ public:
         if (cfg_.log_every > 0 && (step_index % cfg_.log_every == 0)) {
             Profiler::print(m);
         }
-        if (cfg_.ckpt_every > 0 && !cfg_.ckpt_path.empty() && step_index > 0 && (step_index % cfg_.ckpt_every == 0)) {
-            resume_state_.global_step = step_index;
+        const std::size_t completed_steps = step_index + 1;
+        if (cfg_.ckpt_every > 0 && !cfg_.ckpt_path.empty() && (completed_steps % cfg_.ckpt_every == 0)) {
+            resume_state_.global_step = completed_steps;
             resume_state_.gradient_accumulation_progress = 0;
             resume_state_.accumulated_gradients.clear();
             if (!save_training_checkpoint_v3(cfg_.ckpt_path, params_, opt_, lr_sched_, resume_state_, avg_loss))

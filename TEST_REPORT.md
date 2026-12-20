@@ -19,12 +19,12 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: clean build PASS; **18/18 test binaries passed, 16,129 assertions/checks, 0 failed**. Benchmark/example builds succeeded with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
+Results: full CPU build/test PASS; **18/18 test binaries passed, 17,226 assertions/checks, 0 failed** (latest rerun after quantization, Trainer-resume, and atomic-checkpoint changes). Benchmark/example builds succeeded with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
 | test_autograd | 6/6 | 37 |
-| test_checkpoint | 9/9 | 260 |
+| test_checkpoint | 11/11 | 1,320 |
 | test_checkpointing | 3/3 | 42 |
 | test_data | 2/2 | 8 |
 | test_distributed | 3/3 | 104 |
@@ -34,15 +34,15 @@ Results: clean build PASS; **18/18 test binaries passed, 16,129 assertions/check
 | test_layer_stream | 1/1 | 68 |
 | test_obsidian | 6/6 | 28 |
 | test_ops | 10/10 | 35 |
-| test_quant | 5/5 | 8 |
+| test_quant | 7/7 | 31 |
 | test_safetensors | 6/6 | 126 |
 | test_streaming_loader | 2/2 | 14,871 |
 | test_tensor | 6/6 | 27 |
-| test_trainer | 5/5 | 75 |
+| test_trainer | 7/7 | 89 |
 | test_training | 3/3 | 11 |
 | test_training_utils | 3/3 | 208 |
 
-Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target.
+Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
 
 ## CUDA verification status
 
@@ -66,6 +66,10 @@ The deterministic, tiny local byte corpus experiment writes v3 model + AdamW sta
 Command: `make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`.
 
 Synthetic Gaussian weights only; no real model or quality evaluation. Current OBQ1 compact serialized sizes: 52,124 B for 256² and 832,124 B for 1024², versus existing per-tensor INT4 at 32,776 B / 524,296 B. Adaptive prototype MSE is lower for these samples but the output is larger and packed CPU matvec slower than FP32. See `OBSIDIAN.md` for details.
+
+## Quantization follow-up (CPU reference only)
+
+`QuantizedLinear` now retains packed INT4 weights and performs integer accumulation before dequantizing outputs to F32. Latest `bench_quant` results and the small initialized-GLR per-tensor/per-channel/INT4 weight-only report are recorded in `BENCHMARKS.md`. The scalar INT4 path is slower than F32 in the measured cases, and the layer-wise report is on untrained initialized weights; neither establishes trained-model quality. No SIMD/GPU kernel or INT4 acceleration is claimed.
 
 ## 1B target status
 

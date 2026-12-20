@@ -14,6 +14,8 @@
 #include <vector>
 #include <random>
 #include <sstream>
+#include <thread>
+#include <atomic>
 
 using namespace osmium;
 
@@ -221,6 +223,65 @@ OSMIUM_TEST(checkpoint_v3_full_state_roundtrip_and_scheduler_resume) {
     for (std::size_t p=0;p<after.size();++p)
         for (std::size_t i=0;i<after[p].tensor.numel();++i)
             CHECK_NEAR(after[p].tensor.data()[i],resumed_params[p].tensor.data()[i],1e-7f);
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_concurrent_writers_leave_one_complete_atomic_file) {
+    const std::string path="/tmp/osmium_checkpoint_concurrent.ckpt";
+    Tensor one=Tensor::ones({1024});
+    Tensor two=Tensor::full({1024},2.0f);
+    std::vector<ParamRef> p1{{"weight",one}}, p2{{"weight",two}};
+    std::atomic<bool> saves_ok{true};
+    auto writer=[&](const std::vector<ParamRef>& params,std::size_t base) {
+        for(std::size_t i=0;i<12;++i) {
+            CheckpointMeta meta; meta.step=base+i; meta.loss=static_cast<float>(base+i)*0.001f;
+            if(!save_checkpoint(path,params,meta)) saves_ok=false;
+        }
+    };
+    std::thread a(writer,std::cref(p1),1000), b(writer,std::cref(p2),2000);
+    a.join(); b.join();
+    CHECK(saves_ok.load());
+    Tensor restored=Tensor::zeros({1024});
+    std::vector<ParamRef> target{{"weight",restored}};
+    CheckpointMeta meta;
+    CHECK(load_checkpoint(path,target,&meta));
+    const float expected=meta.step>=2000 ? 2.0f : 1.0f;
+    CHECK(meta.step>=1000 && meta.step<2012);
+    for(std::size_t i=0;i<restored.numel();++i) CHECK_NEAR(restored.data()[i],expected,0.0f);
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_v3_requirements_reject_before_parameter_mutation) {
+    const std::string path="/tmp/osmium_checkpoint_v3_requirements.ckpt";
+    TinyMLP source(2,5,2,771); auto source_params=source.parameters();
+    AdamWOptimizer source_opt(source_params,0.02f);
+    TrainingResumeState saved;
+    saved.dataset_identity="dataset:abc";
+    saved.data_ordering="sampler:shuffle-seed-3";
+    saved.training_config="lr=.02,batch=4";
+    saved.global_step=0;
+    CHECK(save_training_checkpoint_v3(path,source_params,source_opt,nullptr,saved,0.5f));
+
+    TinyMLP target(2,5,2,772); auto target_params=target.parameters();
+    AdamWOptimizer target_opt(target_params,0.9f);
+    std::vector<std::vector<float>> before;
+    for (const auto& p:target_params) before.emplace_back(p.tensor.data(),p.tensor.data()+p.tensor.numel());
+    const auto optimizer_before=target_opt.save_state();
+    TrainingResumeState out; out.dataset_identity="sentinel";
+    TrainingResumeRequirements wrong;
+    wrong.dataset_identity="dataset:different";
+    wrong.data_ordering=saved.data_ordering;
+    wrong.training_config=saved.training_config;
+    CHECK(!load_training_checkpoint_v3(path,target_params,target_opt,nullptr,out,nullptr,&wrong));
+    CHECK(out.dataset_identity=="sentinel");
+    CHECK(target_opt.save_state()==optimizer_before);
+    for (std::size_t p=0;p<target_params.size();++p)
+        for (std::size_t i=0;i<target_params[p].tensor.numel();++i)
+            CHECK_NEAR(target_params[p].tensor.data()[i],before[p][i],0.0f);
+
+    TrainingResumeRequirements correct{saved.dataset_identity,saved.data_ordering,saved.training_config};
+    CHECK(load_training_checkpoint_v3(path,target_params,target_opt,nullptr,out,nullptr,&correct));
+    CHECK(out.dataset_identity==saved.dataset_identity);
     std::remove(path.c_str());
 }
 

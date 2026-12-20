@@ -107,13 +107,86 @@ OSMIUM_TEST(trainer_autosave_checkpoint) {
     TrainingResumeState restored;
     CheckpointMeta meta;
     CHECK(load_training_checkpoint_v3(path,p2,opt2,nullptr,restored,&meta));
-    CHECK(meta.version==3 && meta.step==4);
+    CHECK(meta.version==3 && meta.step==4); // last autosave was after four completed updates
+    CHECK(trainer.next_step_index()==5);
+    CHECK(restored.global_step==4);
     CHECK(restored.dataset_identity=="unit-test-data");
     CHECK(restored.training_config=="tiny-test-config");
     CHECK(restored.epoch==3 && restored.data_cursor==12);
     std::remove(path.c_str());
 }
 
+
+OSMIUM_TEST(trainer_resume_checks_dataset_before_mutating_model) {
+    const std::string path="/tmp/osmium_trainer_requirements.ckpt";
+    TinyMLP source(2,4,2,501); auto sp=source.parameters();
+    SGDOptimizer so(sp,0.03f);
+    TrainConfig cfg; cfg.log_every=0;
+    Trainer source_trainer(sp,so,cfg);
+    TrainingResumeState source_state;
+    source_state.dataset_identity="corpus:training-set-A";
+    source_state.data_ordering="shuffle-seed-17";
+    source_state.training_config="steps=8,batch=4";
+    source_trainer.set_resume_state(source_state);
+    CHECK(source_trainer.save_training_state(path,0.25f));
+
+    TinyMLP target(2,4,2,502); auto tp=target.parameters();
+    SGDOptimizer to(tp,0.9f);
+    Trainer target_trainer(tp,to,cfg);
+    const float before=tp[0].tensor.data()[0];
+    TrainingResumeRequirements wrong{"corpus:other","shuffle-seed-17","steps=8,batch=4"};
+    CHECK(!target_trainer.load_training_state(path,wrong));
+    CHECK_NEAR(tp[0].tensor.data()[0],before,0.0f);
+    TrainingResumeRequirements expected{"corpus:training-set-A","shuffle-seed-17","steps=8,batch=4"};
+    CHECK(target_trainer.load_training_state(path,expected));
+    CHECK(target_trainer.resume_state().dataset_identity==expected.dataset_identity);
+    CHECK(target_trainer.resume_state().global_step==0);
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(trainer_split_resume_matches_uninterrupted_with_requirements) {
+    const std::string path="/tmp/osmium_trainer_split_resume.ckpt";
+    const std::vector<float> x={0,0,1,1,0,1,1,0};
+    const std::vector<int> y={0,0,1,1};
+    TrainConfig cfg; cfg.log_every=0; cfg.clip_grad=false;
+    auto run_step=[&](Trainer& trainer, TinyMLP& model, std::size_t step) {
+        trainer.train_step({[&]() {
+            return ops::cross_entropy_indices(model.forward(Tensor::from_vector(x,{4,2})),y);
+        }},4,step);
+    };
+
+    TinyMLP uninterrupted(2,6,2,881); auto pu=uninterrupted.parameters();
+    AdamWOptimizer ou(pu,0.02f,0.85f,0.97f,1e-7f,0.001f);
+    CosineLRScheduler su(0.02f,1,8,0.002f);
+    Trainer tu(pu,ou,cfg); tu.set_lr_scheduler(&su);
+    TrainingResumeState ru; ru.dataset_identity="toy:resume-test"; ru.data_ordering="fixed-v1"; ru.training_config="adamw-cosine-8";
+    tu.set_resume_state(ru);
+    for(std::size_t i=0;i<8;++i) run_step(tu,uninterrupted,i);
+
+    TinyMLP first(2,6,2,881); auto p1=first.parameters();
+    AdamWOptimizer o1(p1,0.02f,0.85f,0.97f,1e-7f,0.001f);
+    CosineLRScheduler s1(0.02f,1,8,0.002f);
+    Trainer t1(p1,o1,cfg); t1.set_lr_scheduler(&s1); t1.set_resume_state(ru);
+    for(std::size_t i=0;i<4;++i) run_step(t1,first,i);
+    CHECK(t1.next_step_index()==4);
+    CHECK(t1.save_training_state(path,0.0f));
+
+    TinyMLP resumed(2,6,2,999); auto pr=resumed.parameters();
+    AdamWOptimizer orr(pr,0.9f); // must be replaced by checkpoint optimizer config/state
+    CosineLRScheduler sr(0.5f,0,2,0.0f); // must restore built-in scheduler config
+    Trainer tr(pr,orr,cfg); tr.set_lr_scheduler(&sr);
+    TrainingResumeRequirements req{"toy:resume-test","fixed-v1","adamw-cosine-8"};
+    CHECK(tr.load_training_state(path,req));
+    CHECK(tr.next_step_index()==4);
+    for(std::size_t i=tr.next_step_index();i<8;++i) run_step(tr,resumed,i);
+    float max_diff=0.0f;
+    for(std::size_t p=0;p<pu.size();++p)
+        for(std::size_t i=0;i<pu[p].tensor.numel();++i)
+            max_diff=std::max(max_diff,std::fabs(pu[p].tensor.data()[i]-pr[p].tensor.data()[i]));
+    CHECK(max_diff<1e-7f);
+    CHECK(tr.next_step_index()==8);
+    std::remove(path.c_str());
+}
 
 OSMIUM_TEST(trainer_auto_microbatch_split_matches_fullbatch) {
     TinyMLP model_full(2, 8, 1, 77);

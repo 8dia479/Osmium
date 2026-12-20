@@ -333,3 +333,26 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 3. Continue CPU-scale dense GLR training/validation smoke tests and trainable parameter quantization/output-distortion reporting; do not equate initialized-weight MSE with quality.
 4. Continue CUDA implementation only as source-level engineering possible without hardware; compilation/parity/training stay unverified until a CUDA host is available.
 5. Keep documenting the gaps: device Tensor/autograd/optimizer, mixed precision, fused/Tensor-Core kernels, real trained-model INT/Q2 comparisons, scale ladder, and 20B-token RTX 3060 benchmark remain open.
+
+## Autonomous continuation — checked resume integration in Trainer (2026-12-13 UTC)
+
+### Implementation
+- Added `TrainingResumeRequirements` (dataset identity, data ordering/sampler identity, normalized training config). `load_training_checkpoint_v3` compares all three exactly after checksum/parse but before parameter or optimizer mutation. A mismatch returns false and leaves the caller's `resume_out` untouched.
+- Added `Trainer::load_training_state(path, requirements)` and `next_step_index()`. Trainer's `global_step` now means completed optimizer updates; after a successful step, its next index is `step_index+1`. Periodic autosave cadence is based on completed updates, and the saved state points to the next zero-based step.
+- Added tests for rejection-before-mutation and a full Trainer split-run: 4 steps saved, restored using different constructor LR/scheduler settings, continued from `next_step_index`, and final parameters match the uninterrupted 8-step run. Matching data/order/config required.
+
+### Validation
+- Full CPU suite after the quantization milestone and Trainer change: `make -j2 all && make test && make -j2 benchmarks` PASS 18/18 binaries, **16,199 checks**, zero failed. After the subsequent atomic-save hardening, final rerun again passed 18/18 with **17,226 checks**; checkpoint 11 tests/1,320 checks, quant 7/31, Trainer 7/89. CUDA still uncompiled and unverified.
+- `TRAINING_ENGINE.md`, `TEST_REPORT.md`, `ROADMAP.md`, and this progress ledger updated. New quant GLR benchmark included in `make benchmarks`.
+
+### Remaining follow-up
+- Trainer still cannot generically restore arbitrary RNG engines or data samplers; applications provide the opaque RNG state and restore data themselves. Scaler state is metadata only. The checkpoint API now guards expected dataset/order/config identity before mutation but does not magically make custom loader/sampler replay exact.
+- Next: check atomic save edge cases, optimizer schema/config validation, data-cursor contract; then continue CPU trained-model quantization/output-distortion tests. CUDA implementation/test blockers and RTX 3060 performance remain environment-dependent.
+
+## Autonomous continuation — checkpoint atomic-save audit (2026-12-13 UTC)
+
+- Found a concurrency weakness during checkpoint audit: every process wrote to the same `path.tmp`, so overlapping writers could truncate/interleave the same temporary file before rename.
+- Save now reserves a unique same-directory `path.tmp.XXXXXX` via `mkstemp`, writes/fsyncs it, atomically renames it over the target, and attempts parent-directory fsync. Stale conventional `.tmp` files remain ignored. Also rejected v3 files whose checksummed payload is shorter than the 28-byte header, avoiding an unsigned size-underflow path in later parser bounds logic.
+- Added a two-thread, 24-save test to the checkpoint suite. The final target loads as a complete file whose parameter set and metadata correspond to one writer; it does not accept a torn mixture.
+- Final `make -j2 all && make test && make -j2 benchmarks`: PASS 18/18, **17,226 checks**, zero failures. `test_checkpoint`: 11/11, 1,320 checks.
+- `TEST_REPORT.md`, `ROADMAP.md`, and `AUTONOMOUS_PROGRESS.md` document current result. No CUDA code was compiled or validated.

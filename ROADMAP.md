@@ -10,7 +10,7 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 - [x] Tensor shape multiplication/contiguous-stride overflow checks added; malformed checkpoint bounds and transactional load hardening added (tests pending final full run).
 - [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
 - [x] Checkpoint v3 stores optimizer/config, built-in scheduler state, global step, epoch/data cursor/order, dataset identity, training-config blob, opaque CPU/GPU RNG blobs, accumulation progress/optional accumulated gradients, scaler metadata, and FNV-1a corruption checksum.
-- [x] Atomic temp-file + fsync + rename; v1/v2 model-only/training-state loading remains supported; corrupt/truncated and failed-write preservation tests.
+- [x] Unique same-directory temp-file + fsync + atomic rename; v1/v2 model-only/training-state loading remains supported; concurrent writer, corrupt/truncated, and failed-write preservation tests.
 - [ ] Exact arbitrary resume remains caller-dependent: application must validate dataset identity/order/config and restore actual RNG/scaler/GPU backend state. Trainer autosaves at optimizer-step boundaries (no partial accumulation); v3 API supports serialized partial gradients but not automatic mid-microbatch interrupt handling.
 - [ ] More finite-difference gradchecks and randomized differential/numerical tests for all ops.
 - [ ] Continuous performance regression baselines and CI integration.
@@ -31,7 +31,8 @@ The low-level CUDA sources are deliberately excluded from default CPU builds. Se
 - [x] Gradient accumulation, microbatching, activation recompute prototype, mmap text input, gradient clipping, basic LR schedulers.
 - [ ] Verified fused optimizers/kernels, mixed precision, memory-efficient attention, optimizer offload.
 - [ ] Separate memory accounting for host allocations, CUDA allocations, activations, optimizer states, and data buffers.
-- [ ] A robust training-state checkpoint (model + optimizer + scheduler + data cursor + RNG) and exact resume test.
+- [x] Checkpoint v3 stores model/optimizer/built-in scheduler/data metadata/caller RNG blobs and supports checked CPU Trainer split-run restore; loader can enforce dataset/order/config requirements before mutating state.
+- [ ] General exact replay with automatic dataset sampler, RNG-engine and actual mixed-precision scaler restore remains caller/backend dependent.
 - [ ] Measure accuracy-equivalent throughput and peak memory on representative model sizes.
 
 ## Phase 4 — Obsidian (prototype only)
