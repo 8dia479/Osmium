@@ -19,12 +19,12 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && git diff --check` — passed: **19/19 test binaries, 18,309 checks, zero failures**. Benchmark/example targets built with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
+Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && git diff --check` — passed: **19/19 test binaries, 18,319 checks, zero failures**. Benchmark/example targets built with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
 | test_autograd | 6/6 | 37 |
-| test_checkpoint | 11/11 | 1,320 |
+| test_checkpoint | 12/12 | 1,330 |
 | test_checkpointing | 3/3 | 42 |
 | test_data | 2/2 | 8 |
 | test_distributed | 3/3 | 104 |

@@ -80,6 +80,39 @@ OSMIUM_TEST(checkpoint_restore_preserves_inference) {
     std::remove(path.c_str());
 }
 
+OSMIUM_TEST(checkpoint_v3_roundtrips_adamw8bit_model_and_optimizer_state) {
+    const std::vector<float> initial={-0.4f,-0.1f,0.15f,0.31f,0.8f};
+    const std::vector<float> grad={0.3f,-0.2f,0.1f,0.05f,-0.4f};
+    Tensor wa=Tensor::from_vector(initial,{initial.size()},DType::F32,Device::cpu(),true);
+    std::vector<ParamRef> pa{{"w",wa}};
+    AdamW8bitOptimizer oa(pa,0.002f,0.9f,0.99f,1e-8f,0.001f,2);
+    auto apply=[&](AdamW8bitOptimizer& opt,Tensor& w){
+        opt.zero_grad();
+        Tensor loss=ops::sum(ops::mul(w,Tensor::from_vector(grad,{grad.size()})));
+        loss.backward();opt.step();
+    };
+    for(int i=0;i<3;++i)apply(oa,wa);
+    const std::string path="/tmp/osmium_checkpoint_adamw8bit_v3.bin";
+    TrainingResumeState resume;
+    resume.global_step=3;resume.dataset_identity="fixture-v1";resume.data_ordering="fixed-order";
+    resume.training_config="adamw8bit-block2";
+    CHECK(save_training_checkpoint_v3(path,pa,oa,nullptr,resume,0.5f));
+
+    Tensor wb=Tensor::zeros({initial.size()},DType::F32,Device::cpu(),true);
+    std::vector<ParamRef> pb{{"w",wb}};
+    AdamW8bitOptimizer ob(pb,0.9f,0.4f,0.6f,1e-5f,0.0f,4);
+    TrainingResumeState restored;
+    TrainingResumeRequirements req{"fixture-v1","fixed-order","adamw8bit-block2"};
+    CheckpointMeta meta;
+    CHECK(load_training_checkpoint_v3(path,pb,ob,nullptr,restored,&meta,&req));
+    CHECK(restored.global_step==3);
+    CHECK(meta.step==3);
+    apply(oa,wa);apply(ob,wb);
+    CHECK(oa.save_state()==ob.save_state());
+    for(std::size_t i=0;i<wa.numel();++i)CHECK_NEAR(wa.data()[i],wb.data()[i],0.0f);
+    std::remove(path.c_str());
+}
+
 OSMIUM_TEST(checkpoint_resumes_adamw_exactly_across_split_run) {
     const std::vector<float> x_data = {0,0, 1,1, 0,1, 1,0};
     const std::vector<int> targets = {0,0,1,1};
