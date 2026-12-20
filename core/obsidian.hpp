@@ -27,7 +27,11 @@ struct AdaptiveTensor {
     std::vector<uint8_t> packed;
     std::size_t original_bytes = 0;
 
-    std::size_t compressed_bytes() const;
+    // Actual compact file representation (bit widths + scales + packed values).
+    std::vector<uint8_t> serialize() const;
+    static AdaptiveTensor deserialize(const std::vector<uint8_t>& bytes);
+    std::size_t compressed_bytes() const; // in-memory C++ object estimate
+    std::size_t serialized_bytes() const;
     float average_bits_per_value() const;
 };
 

@@ -4,12 +4,16 @@
 #include "../architecture/model.hpp"
 #include "../training/optimizer.hpp"
 #include "../training/checkpoint.hpp"
+#include "../training/trainer.hpp"
 #include "../runtime/runtime.hpp"
 
 #include <cstdio>
 #include <cmath>
+#include <algorithm>
 #include <fstream>
 #include <vector>
+#include <random>
+#include <sstream>
 
 using namespace osmium;
 
@@ -151,6 +155,120 @@ OSMIUM_TEST(checkpoint_resumes_sgd_momentum_exactly) {
         for (std::size_t i=0;i<full_params[p].tensor.numel();++i)
             CHECK_NEAR(full_params[p].tensor.data()[i], resumed_params[p].tensor.data()[i], 1e-7f);
     std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_v3_full_state_roundtrip_and_scheduler_resume) {
+    const std::vector<float> x_data = {0,0, 1,1, 0,1, 1,0};
+    const std::vector<int> targets = {0,0,1,1};
+    auto train = [&](TinyMLP& model, AdamWOptimizer& opt, CosineLRScheduler& sched, int begin, int end) {
+        auto params = model.parameters();
+        for (int step=begin;step<end;++step) {
+            opt.set_lr(sched.lr_at(static_cast<std::size_t>(step)));
+            opt.zero_grad();
+            Tensor loss = ops::cross_entropy_indices(model.forward(Tensor::from_vector(x_data,{4,2})),targets);
+            loss.backward(); opt.step();
+        }
+    };
+    TinyMLP full(2, 7, 2, 712);
+    auto full_params=full.parameters();
+    AdamWOptimizer full_opt(full_params,0.03f,0.85f,0.99f,1e-7f,0.001f);
+    CosineLRScheduler full_sched(0.03f,2,12,0.003f);
+    train(full,full_opt,full_sched,0,12);
+
+    TinyMLP part(2,7,2,712); auto part_params=part.parameters();
+    AdamWOptimizer part_opt(part_params,0.03f,0.85f,0.99f,1e-7f,0.001f);
+    CosineLRScheduler part_sched(0.03f,2,12,0.003f);
+    train(part,part_opt,part_sched,0,5);
+    TrainingResumeState state;
+    state.global_step=5; state.epoch=2; state.data_cursor=91;
+    state.data_ordering="seeded-permutation-v7"; state.dataset_identity="sha256:corpus-fixture";
+    state.training_config="seq=8,batch=4,accum=2,precision=f32";
+    std::mt19937_64 cpu_rng(125); for(int i=0;i<7;++i)(void)cpu_rng();
+    std::ostringstream rng_out; rng_out<<cpu_rng; std::string rng_bytes=rng_out.str();
+    state.cpu_rng_state.assign(rng_bytes.begin(),rng_bytes.end()); state.gpu_rng_state={9,8,7};
+    const uint64_t next_rng_value=cpu_rng();
+    state.gradient_accumulation_progress=0;
+    state.scaler_enabled=true; state.scaler_scale=128.0f; state.scaler_growth_tracker=11;
+    const std::string path="/tmp/osmium_checkpoint_v3_full.bin";
+    CHECK(save_training_checkpoint_v3(path,part_params,part_opt,&part_sched,state,0.42f));
+
+    TinyMLP reordered_model(2,7,2,8888); auto reordered_params=reordered_model.parameters();
+    std::reverse(reordered_params.begin(),reordered_params.end());
+    AdamWOptimizer reordered_opt(reordered_params,0.7f);
+    CosineLRScheduler reordered_sched(0.9f,50,70,0.1f);
+    TrainingResumeState rejected_state;
+    CHECK(!load_training_checkpoint_v3(path,reordered_params,reordered_opt,&reordered_sched,rejected_state));
+
+    TinyMLP resumed(2,7,2,9999); auto resumed_params=resumed.parameters();
+    AdamWOptimizer resumed_opt(resumed_params,0.5f);
+    CosineLRScheduler resumed_sched(0.8f,99,99,0.2f);
+    TrainingResumeState restored;
+    CheckpointMeta meta;
+    CHECK(load_training_checkpoint_v3(path,resumed_params,resumed_opt,&resumed_sched,restored,&meta));
+    CHECK(meta.version==3 && meta.format=="osmium-checkpoint-v3" && meta.step==5);
+    CHECK(restored.epoch==2 && restored.data_cursor==91);
+    CHECK(restored.data_ordering==state.data_ordering && restored.dataset_identity==state.dataset_identity);
+    CHECK(restored.training_config==state.training_config);
+    CHECK(restored.cpu_rng_state==state.cpu_rng_state && restored.gpu_rng_state==state.gpu_rng_state);
+    std::string restored_rng_text(restored.cpu_rng_state.begin(),restored.cpu_rng_state.end());
+    std::mt19937_64 restored_rng; std::istringstream rng_in(restored_rng_text); rng_in>>restored_rng;
+    CHECK(static_cast<bool>(rng_in)); CHECK(restored_rng()==next_rng_value);
+    CHECK(restored.scaler_enabled && restored.scaler_scale==128.0f && restored.scaler_growth_tracker==11);
+    CHECK(resumed_sched.lr_at(7)==part_sched.lr_at(7));
+    train(full,full_opt,full_sched,12,12);
+    train(resumed,resumed_opt,resumed_sched,5,12);
+    auto after=full.parameters();
+    for (std::size_t p=0;p<after.size();++p)
+        for (std::size_t i=0;i<after[p].tensor.numel();++i)
+            CHECK_NEAR(after[p].tensor.data()[i],resumed_params[p].tensor.data()[i],1e-7f);
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_v3_partial_gradient_restore_and_atomic_failure) {
+    TinyMLP model(2,4,2,83); auto params=model.parameters();
+    for (std::size_t p=0;p<params.size();++p) {
+        params[p].tensor.impl().grad=std::make_shared<TensorImpl>(params[p].tensor.shape(),DType::F32,Device::cpu(),false);
+        for (std::size_t i=0;i<params[p].tensor.numel();++i) params[p].tensor.grad().data()[i]=float(p+1)*0.01f+float(i);
+    }
+    AdamWOptimizer opt(params,0.01f);
+    TrainingResumeState state; state.global_step=3; state.gradient_accumulation_progress=1;
+    for (auto& p:params) state.accumulated_gradients.emplace_back(p.tensor.grad().data(),p.tensor.grad().data()+p.tensor.numel());
+    const std::string path="/tmp/osmium_checkpoint_v3_grad.bin";
+    CHECK(save_training_checkpoint_v3(path,params,opt,nullptr,state));
+
+    TinyMLP restored_model(2,4,2,99); auto restored_params=restored_model.parameters();
+    AdamWOptimizer restored_opt(restored_params,0.5f); TrainingResumeState restored;
+    CHECK(load_training_checkpoint_v3(path,restored_params,restored_opt,nullptr,restored));
+    CHECK(restored.gradient_accumulation_progress==1);
+    for (std::size_t p=0;p<params.size();++p)
+        for (std::size_t i=0;i<params[p].tensor.numel();++i)
+            CHECK_NEAR(restored_params[p].tensor.grad().data()[i],params[p].tensor.grad().data()[i],0.0f);
+
+    // Failed replacement must preserve the prior target checkpoint byte-for-byte and loadable.
+    std::ifstream in(path,std::ios::binary); std::vector<char> original((std::istreambuf_iterator<char>(in)),{}); in.close();
+    TrainingResumeState bad=state; bad.accumulated_gradients[0].pop_back();
+    CHECK(!save_training_checkpoint_v3(path,params,opt,nullptr,bad));
+    std::ifstream after_file(path,std::ios::binary); std::vector<char> after_bytes((std::istreambuf_iterator<char>(after_file)),{}); after_file.close();
+    CHECK(original==after_bytes);
+    // A leftover partial temp from an interrupted writer must never replace/read as the target.
+    { std::ofstream interrupted(path+".tmp",std::ios::binary|std::ios::trunc); interrupted << "partial write"; }
+    TrainingResumeState still_loads;
+    CHECK(load_training_checkpoint_v3(path,restored_params,restored_opt,nullptr,still_loads));
+    std::remove((path+".tmp").c_str());
+
+    // Truncation is rejected before parameter restoration.
+    std::vector<char> truncated=original; CHECK(truncated.size()>64); truncated.pop_back();
+    std::ofstream trunc_out(path,std::ios::binary|std::ios::trunc); trunc_out.write(truncated.data(),static_cast<std::streamsize>(truncated.size())); trunc_out.close();
+    CHECK(!load_training_checkpoint_v3(path,restored_params,restored_opt,nullptr,restored));
+
+    // One flipped byte is detected by the v3 checksum before parameter restoration.
+    std::vector<char> corrupt=original; corrupt[40]^=0x20;
+    std::ofstream out(path,std::ios::binary|std::ios::trunc); out.write(corrupt.data(),static_cast<std::streamsize>(corrupt.size())); out.close();
+    std::vector<float> before;
+    for (const auto& p:restored_params) before.insert(before.end(),p.tensor.data(),p.tensor.data()+p.tensor.numel());
+    CHECK(!load_training_checkpoint_v3(path,restored_params,restored_opt,nullptr,restored));
+    std::size_t off=0; for (const auto& p:restored_params) for (std::size_t i=0;i<p.tensor.numel();++i) CHECK_NEAR(p.tensor.data()[i],before[off++],0.0f);
+    std::remove(path.c_str()); std::remove((path+".tmp").c_str());
 }
 
 OSMIUM_TEST(checkpoint_save_rejects_unsupported_metadata_version) {

@@ -9,7 +9,7 @@ All numbers below are measurements from the described CPU sandbox, unless explic
 - `nvidia-smi`, `nvcc`, NVIDIA device nodes, Vulkan tools, `/dev/dri`: absent.
 - CUDA backend: not implemented; tensor storage and operators are CPU-only. Vulkan source remains a nonfunctional skeleton.
 
-Run `bash scripts/gpu_probe.sh` on the future target PC to inventory the GPU/toolchain. The probe does not itself verify Osmium CUDA support.
+Run `bash scripts/gpu_probe.sh` on the future target PC to inventory the GPU/toolchain. The probe does not itself verify Osmium CUDA support. Optional CUDA source/build/test paths are documented in `CUDA_BACKEND.md`; they have not been compiled here.
 
 ## Current GLR architecture sizing (formula only)
 
@@ -39,7 +39,11 @@ See `AUTONOMOUS_PROGRESS.md` Mission 4 section for the exact small character mod
 
 ## Obsidian prototype
 
-`make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`. Synthetic Gaussian data only. Results and limitations are in `OBSIDIAN.md`; current adaptive prototype is slower and larger in memory than existing INT4 in the measured case.
+`make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`. Synthetic Gaussian data only. Results and limitations are in `OBSIDIAN.md`; current compact serialized adaptive prototype is slower and larger than existing INT4 in the measured case.
+
+## Optional CUDA operation benchmark / monitoring (not run here)
+
+On a CUDA toolkit + GPU host: `make cuda-probe`, `make cuda-test`, `make cuda-bench`; use `bash scripts/gpu_monitor.sh 1 20` concurrently for utilization/VRAM samples. CUDA benchmark is a naive F32 kernel and explicitly reports no Tensor Core use. The sources are not CUDA-compiled or GPU-validated in this sandbox. An estimate based on measured sustained FLOP/s is available via `./benchmarks/estimate_gpu_training.py --params ... --tokens ... --sustained-tflops ...`; it is an idealized compute estimate, not a training measurement.
 
 ## Future RTX 3060 validation checklist
 

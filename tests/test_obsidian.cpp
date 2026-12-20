@@ -32,6 +32,23 @@ OSMIUM_TEST(obsidian_adaptive_groups_roundtrip_and_storage) {
     CHECK(packed.groups[1].bits >= 2 && packed.groups[1].bits <= 8);
 }
 
+OSMIUM_TEST(obsidian_compact_format_roundtrip_and_corruption_rejection) {
+    Tensor x=Tensor::randn({31,17},0.0f,0.4f,667);
+    obsidian::Config cfg;cfg.group_size=64;cfg.max_relative_rmse=0.05f;
+    auto packed=obsidian::compress(x,cfg);
+    auto bytes=packed.serialize();
+    CHECK(bytes.size()==packed.serialized_bytes());
+    CHECK(bytes.size()<packed.compressed_bytes());
+    auto loaded=obsidian::AdaptiveTensor::deserialize(bytes);
+    CHECK(loaded.shape==packed.shape);
+    CHECK(loaded.groups.size()==packed.groups.size());
+    CHECK(loaded.packed==packed.packed);
+    CHECK(obsidian::max_abs_error(obsidian::decompress(packed),obsidian::decompress(loaded))==0.0f);
+    bytes[bytes.size()/2]^=0x04;
+    bool threw=false;try{(void)obsidian::AdaptiveTensor::deserialize(bytes);}catch(const std::invalid_argument&){threw=true;}
+    CHECK(threw);
+}
+
 OSMIUM_TEST(obsidian_low_error_uses_adaptive_widths) {
     Tensor x = Tensor::from_vector({0.0f,0.1f,-0.1f,0.2f,-0.2f,0.3f,-0.3f,0.4f,
                                     10.0f,-10.0f,9.0f,-9.0f,8.0f,-8.0f,7.0f,-7.0f}, {16});

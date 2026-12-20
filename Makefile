@@ -1,4 +1,5 @@
 CXX ?= g++
+NVCC ?= nvcc
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -pedantic -I. -pthread
 LDFLAGS ?= -pthread
 
@@ -29,7 +30,7 @@ BENCH_SRCS := $(wildcard benchmarks/*.cpp)
 BENCH_BINS := $(BENCH_SRCS:benchmarks/%.cpp=$(BIN_DIR)/%)
 DEPS := $(DEPFILES) $(BIN_DIR)/osmium_train_tiny.d $(TEST_BINS:%=%.d) $(EXAMPLE_BINS:%=%.d) $(BENCH_BINS:%=%.d)
 
-.PHONY: all dirs clean test examples benchmarks
+.PHONY: all dirs clean test examples benchmarks cuda cuda-test cuda-probe cuda-bench
 
 all: dirs $(BIN_DIR)/osmium_train_tiny $(TEST_BINS)
 
@@ -58,6 +59,33 @@ $(BIN_DIR)/bench_%: benchmarks/bench_%.cpp $(OBJS) | dirs
 examples: dirs $(BIN_DIR)/osmium_train_tiny
 
 benchmarks: dirs $(BENCH_BINS)
+
+# Optional CUDA sources are deliberately excluded from default CPU builds.
+# Compile/run these only on a machine with the CUDA toolkit; cuda-test also
+# requires a CUDA-capable device for numerical execution (reports SKIP otherwise).
+$(OBJ_DIR)/cuda/cuda_kernels.o: backend/cuda/cuda_kernels.cu backend/cuda/cuda_kernels.hpp backend/cuda/cuda_backend.hpp | dirs
+	@mkdir -p $(dir $@)
+	$(NVCC) -std=c++17 -O2 -I. -c $< -o $@
+
+$(BIN_DIR)/test_cuda_backend: tests/test_cuda_backend.cu $(OBJ_DIR)/cuda/cuda_kernels.o $(OBJ_DIR)/core/backend.o | dirs
+	$(NVCC) -std=c++17 -O2 -I. $^ -o $@
+
+$(BIN_DIR)/cuda_probe: backend/cuda/cuda_probe.cu | dirs
+	$(NVCC) -std=c++17 -O2 $< -o $@
+
+$(BIN_DIR)/bench_cuda: benchmarks/bench_cuda.cu $(OBJ_DIR)/cuda/cuda_kernels.o | dirs
+	$(NVCC) -std=c++17 -O2 -I. $^ -o $@
+
+cuda: $(OBJ_DIR)/cuda/cuda_kernels.o
+
+cuda-test: $(BIN_DIR)/test_cuda_backend
+	$<
+
+cuda-probe: $(BIN_DIR)/cuda_probe
+	$<
+
+cuda-bench: $(BIN_DIR)/bench_cuda
+	$<
 
 test: all
 	@set -e; \

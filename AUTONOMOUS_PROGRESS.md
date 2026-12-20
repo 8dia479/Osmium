@@ -1,10 +1,10 @@
 # AUTONOMOUS_PROGRESS.md
 
 ## Status
-- Current Phase: Phase 1 CPU stability improved; Phase 4 Obsidian CPU prototype; GPU/MoE/scaling phases remain incomplete
+- Current Phase: Mission 2 checkpoint v3 implemented; low-level CUDA source prototype prepared but GPU integration/validation incomplete; Obsidian compact format measured
 - Last update: 2026-12-13
 - Branch: arena/d133ffb1-osmium
-- Current HEAD (pushed): `efb1215915bb12b3773bc3436446b28e889eeb62`
+- Current HEAD before Mission 2 changes (pushed): `6049fb66457bbe9d2e9f857b3e8a3b4f22e1ed4c`
 
 ## Environment constraints (real)
 - x86_64 Debian sandbox, 2 CPU cores, 3.8 GiB RAM, g++ 12.2, make, python3
@@ -257,3 +257,51 @@
 - Added `benchmarks/estimate_glr_model.py` and `BENCHMARKS.md` architecture sizing section. Current GLR shape config vocab=32,000, dim=1,536, hidden=6,144, layers=22 yields exactly 980,783,616 parameters; FP32 weights 3.923 GB decimal, naive FP32 Adam weights+grad+two moments 15.693 GB before activations. The script does not allocate/train the model; this is not a scalable Transformer or 1B run claim.
 - Command verified: `./benchmarks/estimate_glr_model.py`.
 - Final clean `make clean && make -j2 all && make test` PASS 18/18 binaries, 16,017 checks, 0 failed; `make -j2 benchmarks` and `make -j2 build/bin/train_streaming` build cleanly with 0 warnings.
+
+## Mission 2 — CUDA Training Engine & Full-State Checkpoint (2026-12-13)
+
+### Required start procedure
+- Verified branch `arena/d133ffb1-osmium`, local HEAD `6049fb66457bbe9d2e9f857b3e8a3b4f22e1ed4c`, and exact match with `origin/arena/d133ffb1-osmium`; clean worktree.
+- Created `/tmp/osmium_mission2_backup_6049fb6.tar.gz` (140 KiB; excluded `.git`/build artifacts).
+- Read `AUTONOMOUS_PROGRESS.md`, `ROADMAP.md`, `BENCHMARKS.md`, `OBSIDIAN.md`, `TEST_REPORT.md`; ran baseline `make -j2 all && make test`, PASS 18/18.
+- Re-inspected Tensor/autograd, Trainer/optimizer/checkpoint, streaming data, backend registry, Vulkan skeleton, quantization, model/GLR, memory, serialization, tests and Makefile. Confirmed CUDA device storage/operator dispatch/autograd do not exist.
+
+### Mission A — checkpoint v3 (CPU implementation and tests)
+- Added version 3 `save_training_checkpoint_v3` / `load_training_checkpoint_v3` with model parameters, SGD/AdamW state+hyperparameters+step, built-in scheduler type/config, global step, epoch, data cursor/order, dataset identity, training config, opaque CPU/GPU RNG blobs, gradient-accumulation progress plus optional accumulated gradient tensors, and loss-scaler metadata.
+- Optimizer internal state now carries parameter names/shapes to reject mismatched ordering; legacy optimizer state v1 remains accepted. Outer checkpoint v1/v2 remains readable. Built-in schedulers serialize state; old custom scheduler source compatibility retained, but custom schedules must override serialization to persist their parameters.
+- Save path: temporary file, flush/fsync, atomic rename, parent-directory fsync attempt; v3 payload has FNV-1a corruption checksum. Parser bounds-checks and validates checksum before restoring. This is an integrity checksum, not cryptographic authentication.
+- `Trainer` autosave now writes v3 at optimizer-step boundaries; streaming example stores corpus fingerprint/order/config, CPU RNG representation, step/epoch/cursor and resumes model+optimizer from v3.
+- Tests: `test_checkpoint` 9/9 (260 checks) includes v3 scheduler/optimizer split-run equivalence, SGD/AdamW exact final params, CPU RNG roundtrip/next draw, metadata fields, partial accumulated-gradient restore, parameter ordering rejection, corruption/truncation, failed replacement preserves target, abandoned partial `.tmp` doesn't replace target, and v1/v2 compatibility paths. `test_trainer` 5/5 (75 checks), including v3 autosave metadata roundtrip.
+- Scope limits: CPU/GPU RNG blobs are caller-provided opaque bytes; no GPU generator exists. Scaler is metadata only; no mixed-precision scaler implementation. Exact auto-resume needs caller to validate dataset/order/config and restore external data state. Trainer auto-save only occurs after optimizer steps; arbitrary process interruption mid-microbatch is not automatically captured, though v3 can store caller-supplied accumulated gradients.
+
+### Mission B/C — optional CUDA low-level source (UNCOMPILED / NOT INTEGRATED)
+- Added optional `backend/cuda/cuda_kernels.hpp/.cu`, `backend/cuda/cuda_backend.hpp`, `backend/cuda/cuda_probe.cu`, and `tests/test_cuda_backend.cu`.
+- Source contains F32 device allocation/free, async H2D/D2H, stream sync, device memory info, errors, elementwise/scalar/unary, sum/mean, basic matmul, RMSNorm, embedding, stable row softmax, indexed cross entropy, and naive scaled dot-product attention. CUDA registry capability adapter included.
+- Added Makefile opt-in targets `cuda`, `cuda-probe`, `cuda-test`, `cuda-bench`; CPU `all` excludes all `.cu` files. Added `benchmarks/bench_cuda.cu`, `scripts/build_cuda.sh`, `scripts/gpu_monitor.sh`, richer `scripts/gpu_probe.sh`, and `CUDA_BACKEND.md`.
+- `make cuda` attempted; exact blocker: `make: nvcc: No such file or directory`. `nvidia-smi`, CUDA device nodes, Vulkan tools/GPU also absent. CUDA source was **not compiled, linked, or run**; no CPU/CUDA parity, leak test, GPU memory/utilization, Tensor Core, or RTX 3060 claim.
+- Explicit limits: core Tensor Storage is still host `std::vector<float>`; no GPU Tensor/autograd/optimizer/training/mixed precision; kernels are reference quality, matmul is naive and attention recomputes scores. Tensor Cores unused.
+
+### Mission D — GPU measurement prep
+- GPU capability/VRAM query source uses CUDA device properties when compiled on a CUDA host; shell probe reports driver, memory, GPU/memory utilization, power and temperature if `nvidia-smi` exists. Monitor samples available via `scripts/gpu_monitor.sh`.
+- CUDA event bench source covers basic matmul and attention; `benchmarks/estimate_gpu_training.py` requires user-supplied measured sustained TFLOP/s and labels estimates. No such measurement possible here.
+
+### Mission E — Obsidian compact representation
+- Existing adaptive prototype measured: in-memory group metadata was 40B per group and dominated storage. Added OBQ1 compact serializer with derived offsets/counts, 1B bit-width + F32 scale/group, packed values, FNV-1a checksum, parse validation and corruption test.
+- Synthetic CPU bench (`./build/bin/bench_obsidian`): 256x256 serializes to 52,124B vs existing Q4 32,776B (MSE 2.69e-7 vs 1.09e-5); 1024x1024 serializes to 832,124B vs Q4 524,296B (MSE 2.72e-7 vs 1.74e-5). Packed CPU matvec remains slower than F32 (latest run about 0.988ms vs 0.180ms, and 15.889ms vs 2.914ms). Still loses compression and speed to Q4; no Q2/model perplexity/accuracy/generation/GPU evaluation.
+
+### Mission F — model scaling
+- Exact checked GLR count script estimates config vocab32k/dim1536/hidden6144/layers22 at 980,783,616 parameters; does not allocate or train this size. Existing local streaming model remains tiny CPU-only.
+- 1B/20B tokens/6h RTX3060 target not achieved or validated. No MoE runtime implemented.
+
+### Test / build snapshot for this pass
+- Final clean CPU build/test after implementation: `make clean && make -j2 all && make test` PASS **18/18 binaries, 16,129 checks, 0 failed**; benchmark and streaming example targets build with 0 warnings.
+- Python syntax check for estimator scripts and `bash -n` for shell scripts pass.
+- Streaming example real CPU run writes v3; 120-step initial invocation val loss 0.83174, approx 2,171 tok/s, peak RSS ~8,320 KB; resumed invocation to step 240, step-240 val loss 0.57275, approx 2,126 tok/s, peak RSS ~8,244 KB, peak tracked tensor bytes 1,306,892. Tiny corpus/model only.
+- Updated `ROADMAP.md`, `BENCHMARKS.md`, `OBSIDIAN.md`, `CUDA_BACKEND.md`, `TEST_REPORT.md`.
+
+### Next work / blockers
+1. CUDA source compile and unit tests on a machine with nvcc and a device; then implement actual device-aware Tensor storage/dispatch/backward/optimizer before GPU training.
+2. Extend v3 integration to a generic dataset/sampler and RNG provider, enforce dataset/config fingerprint checks in Trainer API, and implement actual mixed precision scaler state.
+3. Tune kernels only after correctness tests on GPU; naive CUDA references are not usable performance kernels.
+4. Obsidian must beat INT4 on real-model memory/quality/speed, not only synthetic error.
+5. No scale ladder, MoE paging, or 1B run until hardware and model training path exist.

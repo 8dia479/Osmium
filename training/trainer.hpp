@@ -60,18 +60,19 @@ struct StepMetrics {
     float lr = 0.0f;
 };
 
-class LRScheduler {
-public:
-    virtual ~LRScheduler() = default;
-    virtual float lr_at(std::size_t step) const = 0;
-    virtual std::string name() const = 0;
-};
-
 class ConstantLRScheduler : public LRScheduler {
 public:
     explicit ConstantLRScheduler(float lr) : lr_(lr) {}
     float lr_at(std::size_t) const override { return lr_; }
     std::string name() const override { return "constant"; }
+    std::vector<uint8_t> save_state() const override {
+        std::vector<uint8_t> out; optimizer_state_detail::put_f32(out, lr_); return out;
+    }
+    bool load_state(const std::vector<uint8_t>& state) override {
+        optimizer_state_detail::Reader r{state}; float lr=0;
+        if (!r.f32(lr) || r.pos != state.size() || lr < 0.0f) return false;
+        lr_ = lr; return true;
+    }
 private:
     float lr_;
 };
@@ -90,6 +91,20 @@ public:
         return min_lr_ + (base_ - min_lr_) * cosv;
     }
     std::string name() const override { return "cosine"; }
+    std::vector<uint8_t> save_state() const override {
+        std::vector<uint8_t> out;
+        optimizer_state_detail::put_f32(out, base_);
+        optimizer_state_detail::put_u64(out, warmup_);
+        optimizer_state_detail::put_u64(out, total_);
+        optimizer_state_detail::put_f32(out, min_lr_);
+        return out;
+    }
+    bool load_state(const std::vector<uint8_t>& state) override {
+        optimizer_state_detail::Reader r{state}; float base=0,min_lr=0; uint64_t warm=0,total=0;
+        if (!r.f32(base) || !r.u64(warm) || !r.u64(total) || !r.f32(min_lr) || r.pos != state.size() ||
+            warm > std::numeric_limits<std::size_t>::max() || total > std::numeric_limits<std::size_t>::max() || base < 0.0f || min_lr < 0.0f) return false;
+        base_=base; warmup_=static_cast<std::size_t>(warm); total_=static_cast<std::size_t>(total); min_lr_=min_lr; return true;
+    }
 private:
     float base_; std::size_t warmup_; std::size_t total_; float min_lr_;
 };
@@ -104,6 +119,19 @@ public:
         return base_ * std::pow(gamma_, static_cast<float>(n));
     }
     std::string name() const override { return "step"; }
+    std::vector<uint8_t> save_state() const override {
+        std::vector<uint8_t> out;
+        optimizer_state_detail::put_f32(out, base_);
+        optimizer_state_detail::put_u64(out, every_);
+        optimizer_state_detail::put_f32(out, gamma_);
+        return out;
+    }
+    bool load_state(const std::vector<uint8_t>& state) override {
+        optimizer_state_detail::Reader r{state}; float base=0,gamma=0; uint64_t every=0;
+        if (!r.f32(base) || !r.u64(every) || !r.f32(gamma) || r.pos != state.size() ||
+            every > std::numeric_limits<std::size_t>::max() || base < 0.0f || gamma < 0.0f) return false;
+        base_=base; every_=static_cast<std::size_t>(every); gamma_=gamma; return true;
+    }
 private:
     float base_; std::size_t every_; float gamma_;
 };
@@ -175,8 +203,20 @@ public:
         base_lr_ = current_lr_;
     }
 
-    void set_lr_scheduler(const LRScheduler* sched) { lr_sched_ = sched; }
+    void set_lr_scheduler(LRScheduler* sched) { lr_sched_ = sched; mutable_lr_sched_ = sched; }
+    void set_lr_scheduler(const LRScheduler* sched) { lr_sched_ = sched; mutable_lr_sched_ = nullptr; }
+    void set_lr_scheduler(std::nullptr_t) { lr_sched_ = nullptr; mutable_lr_sched_ = nullptr; }
     void set_base_lr(float lr) { base_lr_ = lr; current_lr_ = lr; }
+    void set_resume_state(const TrainingResumeState& state) { resume_state_ = state; }
+    const TrainingResumeState& resume_state() const { return resume_state_; }
+    bool load_training_state(const std::string& path) {
+        if (!load_training_checkpoint_v3(path, params_, opt_, mutable_lr_sched_, resume_state_)) return false;
+        current_lr_ = opt_.get_lr();
+        return true;
+    }
+    bool save_training_state(const std::string& path, float loss = 0.0f) const {
+        return save_training_checkpoint_v3(path, params_, opt_, lr_sched_, resume_state_, loss);
+    }
 
     // Runs one optimizer step. Each microbatch closure returns a scalar loss Tensor.
     // The Trainer scales loss by 1/microbatches.size() before backward for gradient accumulation.
@@ -229,10 +269,11 @@ public:
             Profiler::print(m);
         }
         if (cfg_.ckpt_every > 0 && !cfg_.ckpt_path.empty() && step_index > 0 && (step_index % cfg_.ckpt_every == 0)) {
-            CheckpointMeta meta;
-            meta.step = step_index;
-            meta.loss = avg_loss;
-            save_training_checkpoint(cfg_.ckpt_path, params_, opt_, meta);
+            resume_state_.global_step = step_index;
+            resume_state_.gradient_accumulation_progress = 0;
+            resume_state_.accumulated_gradients.clear();
+            if (!save_training_checkpoint_v3(cfg_.ckpt_path, params_, opt_, lr_sched_, resume_state_, avg_loss))
+                throw std::runtime_error("Trainer: failed to save v3 training checkpoint: " + cfg_.ckpt_path);
         }
         return m;
     }
@@ -247,6 +288,8 @@ private:
     TrainConfig cfg_;
     Profiler prof_;
     const LRScheduler* lr_sched_ = nullptr;
+    LRScheduler* mutable_lr_sched_ = nullptr;
+    TrainingResumeState resume_state_;
     float base_lr_ = 0.0f;
     float current_lr_ = 0.0f;
 };

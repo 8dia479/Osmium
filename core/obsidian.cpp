@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -76,6 +77,18 @@ float decode(const AdaptiveTensor& input, const GroupMeta& group, std::size_t in
     return static_cast<float>(q) * group.scale;
 }
 
+void put_u32(std::vector<uint8_t>& out,uint32_t v){for(int i=0;i<4;++i)out.push_back(static_cast<uint8_t>(v>>(8*i)));}
+void put_u64(std::vector<uint8_t>& out,uint64_t v){for(int i=0;i<8;++i)out.push_back(static_cast<uint8_t>(v>>(8*i)));}
+void put_f32(std::vector<uint8_t>& out,float v){uint32_t u;std::memcpy(&u,&v,4);put_u32(out,u);}
+uint64_t checksum(const std::vector<uint8_t>& b,std::size_t n){uint64_t h=1469598103934665603ull;for(std::size_t i=0;i<n;++i){h^=b[i];h*=1099511628211ull;}return h;}
+struct ByteReader {
+    const std::vector<uint8_t>& b; std::size_t p=0; std::size_t limit=0;
+    bool take(void* out,std::size_t n){if(p>limit||n>limit-p)return false;if(n)std::memcpy(out,b.data()+p,n);p+=n;return true;}
+    bool u32(uint32_t& v){uint8_t x[4];if(!take(x,4))return false;v=uint32_t(x[0])|(uint32_t(x[1])<<8)|(uint32_t(x[2])<<16)|(uint32_t(x[3])<<24);return true;}
+    bool u64(uint64_t& v){uint8_t x[8];if(!take(x,8))return false;v=0;for(int i=0;i<8;++i)v|=uint64_t(x[i])<<(8*i);return true;}
+    bool f32(float& v){uint32_t x;if(!u32(x))return false;std::memcpy(&v,&x,4);return std::isfinite(v);}
+};
+
 void validate_packed(const AdaptiveTensor& input) {
     if (input.group_size == 0) throw std::invalid_argument("Obsidian: invalid group size");
     if (numel(input.shape) != input.original_bytes / sizeof(float))
@@ -105,6 +118,50 @@ void validate_packed(const AdaptiveTensor& input) {
 
 std::size_t AdaptiveTensor::compressed_bytes() const {
     return checked_add_size(packed.size(), checked_mul_size(groups.size(), sizeof(GroupMeta), "Obsidian metadata bytes"), "Obsidian total bytes");
+}
+
+std::size_t AdaptiveTensor::serialized_bytes() const {
+    return serialize().size();
+}
+
+std::vector<uint8_t> AdaptiveTensor::serialize() const {
+    validate_packed(*this);
+    if (shape.size() > 32 || groups.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("Obsidian serialize: unsupported rank/group count");
+    std::vector<uint8_t> out{'O','B','Q','1'};
+    put_u32(out,1);
+    put_u32(out,static_cast<uint32_t>(shape.size()));
+    for(std::size_t d:shape)put_u64(out,d);
+    put_u64(out,group_size); put_u64(out,groups.size()); put_u64(out,packed.size());
+    for(const auto& g:groups){out.push_back(g.bits);put_f32(out,g.scale);}
+    out.insert(out.end(),packed.begin(),packed.end());
+    uint64_t sum=checksum(out,out.size());put_u64(out,sum);
+    return out;
+}
+
+AdaptiveTensor AdaptiveTensor::deserialize(const std::vector<uint8_t>& bytes) {
+    if(bytes.size()<4+4+4+24+8)throw std::invalid_argument("Obsidian deserialize: truncated input");
+    uint64_t stored=0;for(int i=0;i<8;++i)stored|=uint64_t(bytes[bytes.size()-8+static_cast<std::size_t>(i)])<<(8*i);
+    if(checksum(bytes,bytes.size()-8)!=stored)throw std::invalid_argument("Obsidian deserialize: checksum mismatch");
+    ByteReader r{bytes,0,bytes.size()-8};uint8_t magic[4];uint32_t version=0,rank=0;
+    if(!r.take(magic,4)||std::memcmp(magic,"OBQ1",4)!=0||!r.u32(version)||version!=1||!r.u32(rank)||rank>32)
+        throw std::invalid_argument("Obsidian deserialize: invalid header");
+    AdaptiveTensor out;out.shape.resize(rank);
+    for(uint32_t i=0;i<rank;++i){uint64_t d=0;if(!r.u64(d)||d>std::numeric_limits<std::size_t>::max())throw std::invalid_argument("Obsidian deserialize: invalid dimension");out.shape[i]=static_cast<std::size_t>(d);}
+    uint64_t gs=0,gc=0,ps=0;
+    if(!r.u64(gs)||!r.u64(gc)||!r.u64(ps)||gs==0||gs>std::numeric_limits<std::size_t>::max()||gc>std::numeric_limits<std::size_t>::max()||ps>std::numeric_limits<std::size_t>::max())
+        throw std::invalid_argument("Obsidian deserialize: invalid dimensions");
+    out.group_size=static_cast<std::size_t>(gs);out.original_bytes=checked_mul_size(numel(out.shape),sizeof(float),"Obsidian deserialize original bytes");
+    std::size_t expected_groups=numel(out.shape)==0?0:(numel(out.shape)/out.group_size+(numel(out.shape)%out.group_size?1:0));
+    if(gc!=expected_groups)throw std::invalid_argument("Obsidian deserialize: group count mismatch");
+    out.groups.resize(static_cast<std::size_t>(gc));std::size_t elem_offset=0,bit_offset=0;
+    for(auto& g:out.groups){uint8_t bits=0;if(!r.take(&bits,1)||!r.f32(g.scale))throw std::invalid_argument("Obsidian deserialize: truncated group metadata");
+        g.element_offset=elem_offset;g.element_count=std::min(out.group_size,numel(out.shape)-elem_offset);g.bit_offset=bit_offset;g.bits=bits;
+        elem_offset=checked_add_size(elem_offset,g.element_count,"Obsidian deserialize elements");bit_offset=checked_add_size(bit_offset,checked_mul_size(g.element_count,g.bits,"Obsidian deserialize bits"),"Obsidian deserialize bits");}
+    if(ps>r.limit-r.p||ps!= (bit_offset+7)/8)throw std::invalid_argument("Obsidian deserialize: packed size mismatch");
+    out.packed.resize(static_cast<std::size_t>(ps));if(ps&&!r.take(out.packed.data(),static_cast<std::size_t>(ps)))throw std::invalid_argument("Obsidian deserialize: truncated payload");
+    if(r.p!=r.limit)throw std::invalid_argument("Obsidian deserialize: trailing bytes");
+    validate_packed(out);return out;
 }
 
 float AdaptiveTensor::average_bits_per_value() const {

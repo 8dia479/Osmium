@@ -7,7 +7,8 @@ for tool in nvidia-smi nvcc clang++ g++; do
   if command -v "$tool" >/dev/null 2>&1; then
     printf '%s=' "$tool"
     case "$tool" in
-      nvidia-smi) nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv,noheader 2>&1 || true ;;
+      nvidia-smi)
+        nvidia-smi --query-gpu=index,name,driver_version,memory.total,memory.used,utilization.gpu,utilization.memory,power.draw,temperature.gpu --format=csv,noheader 2>&1 || true ;;
       nvcc) nvcc --version 2>&1 | tail -1 ;;
       clang++|g++) "$tool" --version 2>&1 | head -1 ;;
     esac
@@ -18,5 +19,11 @@ done
 for path in /dev/nvidiactl /dev/nvidia0 /dev/dri; do
   if [ -e "$path" ]; then ls -ld "$path"; else printf '%s=missing\n' "$path"; fi
 done
-printf 'cuda_backend=not_implemented (CPU tensor storage/operators are host-only)\n'
+if command -v nvcc >/dev/null 2>&1; then
+  echo "cuda_runtime_probe=compile via: make cuda-probe"
+  echo "cuda_kernel_tests=compile/run via: make cuda-test (requires an actual CUDA device)"
+else
+  echo "cuda_runtime_probe=not runnable (nvcc missing)"
+fi
+printf 'cuda_tensor_autograd_training=not_implemented (low-level optional kernels are not wired into Tensor storage/backward/optimizers)\n'
 printf 'vulkan_backend=not_implemented (skeleton only)\n'

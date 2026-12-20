@@ -9,19 +9,22 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 - [x] Safetensors hardening and minimal GGUF v3 F32 reader/writer, with explicit limited support.
 - [x] Tensor shape multiplication/contiguous-stride overflow checks added; malformed checkpoint bounds and transactional load hardening added (tests pending final full run).
 - [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
-- [ ] Scheduler state, generic data cursor and RNG state included in checkpoints; exact arbitrary mid-epoch resume.
+- [x] Checkpoint v3 stores optimizer/config, built-in scheduler state, global step, epoch/data cursor/order, dataset identity, training-config blob, opaque CPU/GPU RNG blobs, accumulation progress/optional accumulated gradients, scaler metadata, and FNV-1a corruption checksum.
+- [x] Atomic temp-file + fsync + rename; v1/v2 model-only/training-state loading remains supported; corrupt/truncated and failed-write preservation tests.
+- [ ] Exact arbitrary resume remains caller-dependent: application must validate dataset identity/order/config and restore actual RNG/scaler/GPU backend state. Trainer autosaves at optimizer-step boundaries (no partial accumulation); v3 API supports serialized partial gradients but not automatic mid-microbatch interrupt handling.
 - [ ] More finite-difference gradchecks and randomized differential/numerical tests for all ops.
 - [ ] Continuous performance regression baselines and CI integration.
 
-## Phase 2 — GPU backend (not implemented)
+## Phase 2 — GPU backend (low-level source prototype only; uncompiled here)
 
-- [ ] CUDA device memory/storage and tensor transfers.
-- [ ] CUDA matmul/elementwise/reduction; backward/autograd and optimizer path.
-- [ ] FP32/FP16/BF16 with tested numerical parity and Tensor Core kernels.
-- [ ] Backend capability probing and CPU fallback that is explicit and tested.
+- [x] Optional CUDA source for device alloc/free, H2D/D2H async copies/streams, F32 elementwise/unary/reduction/basic matmul/RMSNorm/embedding/softmax/cross-entropy/reference attention, probe and parity test source.
+- [ ] Source compilation/static CUDA compiler verification and device parity tests (no nvcc/GPU in current sandbox).
+- [ ] Integrate device-aware Tensor storage and operator dispatch; GPU autograd and optimizer path.
+- [ ] FP16/BF16, tested numerical parity and Tensor Core kernels.
+- [x] GPU capability/VRAM/utilization probe and benchmark preparation scripts/sources.
 - [ ] RTX 3060 build, correctness, memory, and throughput validation.
 
-CPU-only prep exists: `scripts/gpu_probe.sh`, `benchmarks/estimate_training.py`. There is no CUDA compiler or GPU in current sandbox; no CUDA success claim.
+The low-level CUDA sources are deliberately excluded from default CPU builds. See `CUDA_BACKEND.md`; none were compiled/run here.
 
 ## Phase 3 — Training optimization (partially prototyped)
 

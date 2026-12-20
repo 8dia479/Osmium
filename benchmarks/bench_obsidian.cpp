@@ -55,6 +55,7 @@ int main() {
                   << " packed_payload=" << q.packed.size()
                   << " metadata_in_memory=" << q.groups.size() * sizeof(obsidian::GroupMeta)
                   << " total_in_memory_estimate=" << q.compressed_bytes()
+                  << " serialized_bytes=" << q.serialized_bytes()
                   << " payload_ratio=" << static_cast<double>(original) / q.packed.size()
                   << " total_ratio=" << static_cast<double>(original) / q.compressed_bytes() << "\n"
                   << "  mse=" << std::scientific << std::setprecision(8) << obsidian::mse(w, restored)

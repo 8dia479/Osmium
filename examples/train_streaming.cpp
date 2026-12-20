@@ -13,6 +13,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <sys/resource.h>
@@ -34,6 +36,13 @@ static std::string read_file(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+static std::string fingerprint_text(const std::string& text) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : text) { h ^= c; h *= 1099511628211ull; }
+    std::ostringstream os; os << std::hex << std::setw(16) << std::setfill('0') << h;
+    return "fnv1a64:" + os.str();
 }
 
 static std::string make_default_corpus() {
@@ -132,14 +141,37 @@ int main(int argc, char** argv) {
 
     std::size_t start_step = 0;
     float best_val = 1e30f;
+    TrainingResumeState resume_state;
+    resume_state.dataset_identity = fingerprint_text(corpus_text);
+    resume_state.data_ordering = "sequential-byte-stream-v1";
+    resume_state.training_config = "seq_len=32,batch_size=1,optimizer=AdamW,lr=0.002,seed=42";
+    std::mt19937_64 cpu_rng(42);
+    std::ostringstream rng_state;
+    rng_state << cpu_rng;
+    const std::string rng_string = rng_state.str();
+    resume_state.cpu_rng_state.assign(rng_string.begin(), rng_string.end());
     if (resume) {
         CheckpointMeta meta;
-        if (load_training_checkpoint(ckpt_path, params, opt, &meta)) {
-            start_step = meta.step;
+        TrainingResumeState restored;
+        if (load_training_checkpoint_v3(ckpt_path, params, opt, nullptr, restored, &meta)) {
+            if (restored.dataset_identity != resume_state.dataset_identity ||
+                restored.data_ordering != resume_state.data_ordering ||
+                restored.training_config != resume_state.training_config) {
+                std::cerr << "resume rejected: dataset/order/training config differs from checkpoint\n";
+                return 4;
+            }
+            resume_state = std::move(restored);
+            std::string stored_rng(resume_state.cpu_rng_state.begin(),resume_state.cpu_rng_state.end());
+            std::istringstream rng_in(stored_rng);
+            if (!rng_in || !(rng_in >> cpu_rng)) {
+                std::cerr << "resume rejected: invalid serialized CPU RNG state\n";
+                return 5;
+            }
+            start_step = resume_state.global_step;
             best_val = meta.loss;
             std::cout << "resumed_from=" << ckpt_path << " step=" << start_step << " ckpt_val_loss=" << best_val << "\n";
         } else {
-            std::cout << "resume_requested_but_no_checkpoint=true\n";
+            std::cout << "resume_requested_but_no_valid_v3_checkpoint=true\n";
         }
     }
 
@@ -158,9 +190,17 @@ int main(int argc, char** argv) {
     if (start_step > 0 && train_loader.total_tokens() > 0) {
         // This deterministic, unshuffled stream derives its exact cursor from global step.
         const std::size_t stride = batch_size * seq_len;
-        const std::size_t cursor = (start_step * stride) % train_loader.total_tokens();
+        const std::size_t consumed = checked_mul_size(start_step,stride,"streaming resume cursor");
+        const std::size_t cursor = consumed % train_loader.total_tokens();
+        const std::size_t epoch = consumed / train_loader.total_tokens();
+        if (resume && (resume_state.data_cursor != cursor || resume_state.epoch != epoch)) {
+            std::cerr << "resume rejected: checkpoint cursor/epoch inconsistent with deterministic stream\n";
+            return 6;
+        }
         train_loader.seek(cursor);
-        std::cout << "resumed_train_cursor_tokens=" << cursor << "\n";
+        resume_state.data_cursor = cursor;
+        resume_state.epoch = epoch;
+        std::cout << "resumed_train_cursor_tokens=" << cursor << " epoch=" << resume_state.epoch << "\n";
     }
     MemoryManager::instance().reset_stats();
     auto t_start = Clock::now();
@@ -214,12 +254,15 @@ int main(int argc, char** argv) {
         }
 
         if ((step + 1) % ckpt_every == 0) {
-            CheckpointMeta meta;
-            meta.step = step + 1;
-            meta.loss = best_val;
-            bool saved = save_training_checkpoint(ckpt_path, params, opt, meta);
+            resume_state.global_step = step + 1;
+            std::size_t consumed = checked_mul_size(step + 1, checked_mul_size(batch_size,seq_len,"streaming step stride"), "streaming consumed tokens");
+            resume_state.data_cursor = consumed % train_loader.total_tokens();
+            resume_state.epoch = consumed / train_loader.total_tokens();
+            resume_state.gradient_accumulation_progress = 0;
+            resume_state.accumulated_gradients.clear();
+            bool saved = save_training_checkpoint_v3(ckpt_path, params, opt, nullptr, resume_state, best_val);
             std::cout << "checkpoint_saved=" << ckpt_path << " step=" << (step+1)
-                      << " format=training_state_v2 ok=" << (saved ? "yes" : "no") << "\n";
+                      << " format=training_state_v3 ok=" << (saved ? "yes" : "no") << "\n";
             if (!saved) return 3;
         }
     }
@@ -247,10 +290,12 @@ int main(int argc, char** argv) {
         OsmiumTinyGLRModel model2(cfg);
         auto p2 = model2.parameters();
         AdamWOptimizer opt2(p2, 0.9f); // restored optimizer hyperparameters/state should replace this
+        TrainingResumeState resume2;
         CheckpointMeta meta2;
-        bool ok = load_training_checkpoint(ckpt_path, p2, opt2, &meta2);
-        std::cout << "checkpoint_training_state_resume_test=" << (ok ? "ok" : "failed")
-                  << " loaded_step=" << meta2.step << " version=" << meta2.version << "\n";
+        bool ok = load_training_checkpoint_v3(ckpt_path, p2, opt2, nullptr, resume2, &meta2);
+        std::cout << "checkpoint_full_state_resume_test=" << (ok ? "ok" : "failed")
+                  << " loaded_step=" << meta2.step << " version=" << meta2.version
+                  << " dataset_identity=" << resume2.dataset_identity << "\n";
         if (ok) {
             float val2 = eval_val_loss(model2, val_loader, tok, 20);
             std::cout << "resumed_model_val_loss=" << val2 << "\n";

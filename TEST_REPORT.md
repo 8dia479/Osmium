@@ -1,199 +1,72 @@
-# Test Report (Phase 1)
+# Test Report — Mission 2 (CPU verified; CUDA unverified)
 
-## Date
-2026-12-13
+## Repository/build context
 
-## Environment
-- Arch: x86_64
-- CPU cores: 2
-- RAM: 3.8 GiB
-- Compiler: g++ (Debian 12.2.0-14+deb12u1) 12.2.0
-- Build: `make -j2 all`
+- Branch: `arena/d133ffb1-osmium`
+- Pre-mission HEAD verified against origin: `6049fb66457bbe9d2e9f857b3e8a3b4f22e1ed4c`.
+- Environment: x86_64 Debian sandbox, Intel Xeon @ 2.60GHz, 2 vCPUs, 3.8 GiB RAM, g++ 12.2, C++17.
+- `nvcc`, `nvidia-smi`, CUDA device nodes, Vulkan tools and `/dev/dri` are absent.
 
-## Build Result
-**PASS** (all targets compiled)
+## Final CPU verification
 
-Built binaries:
-- `build/bin/osmium_train_tiny`
-- `build/bin/test_autograd`
-- `build/bin/test_checkpoint`
-- `build/bin/test_glr`
-- `build/bin/test_ops`
-- `build/bin/test_tensor`
-- `build/bin/test_training`
+Commands:
 
-## Test Command
-```bash
+```sh
+make clean
+make -j2 all
 make test
+make -j2 benchmarks
+make -j2 build/bin/train_streaming
 ```
 
-## Test Summary
-**PASS** — 6/6 suites passed, 31 tests passed, 306 checks passed (0 failed)
+Results: clean build PASS; **18/18 test binaries passed, 16,129 assertions/checks, 0 failed**. Benchmark/example builds succeeded with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
 
-## Actual Test Output
+| Suite | Tests | Checks |
+|---|---:|---:|
+| test_autograd | 6/6 | 37 |
+| test_checkpoint | 9/9 | 260 |
+| test_checkpointing | 3/3 | 42 |
+| test_data | 2/2 | 8 |
+| test_distributed | 3/3 | 104 |
+| test_gguf | 6/6 | 32 |
+| test_glr | 4/4 | 147 |
+| test_grad_accum | 1/1 | 42 |
+| test_layer_stream | 1/1 | 68 |
+| test_obsidian | 6/6 | 28 |
+| test_ops | 10/10 | 35 |
+| test_quant | 5/5 | 8 |
+| test_safetensors | 6/6 | 126 |
+| test_streaming_loader | 2/2 | 14,871 |
+| test_tensor | 6/6 | 27 |
+| test_trainer | 5/5 | 75 |
+| test_training | 3/3 | 11 |
+| test_training_utils | 3/3 | 208 |
+
+Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target.
+
+## CUDA verification status
+
+`make cuda` was attempted and failed as expected:
 
 ```text
-=== RUN build/bin/test_autograd ===
-=== test_autograd (6 tests) ===
-[OK]   autograd_matmul_grad
-[OK]   autograd_numerical_grad_matmul
-[OK]   autograd_relu_grad
-[OK]   autograd_chain_rule
-[OK]   autograd_cross_entropy_numerical
-[OK]   autograd_mlp_backward
-=== test_autograd result: 6/6 passed, 0 failed, 37 checks ===
-=== PASS build/bin/test_autograd ===
-=== RUN build/bin/test_checkpoint ===
-=== test_checkpoint (3 tests) ===
-[OK]   checkpoint_save_load_roundtrip
-[OK]   checkpoint_restore_preserves_inference
-[OK]   runtime_predict_classes
-=== test_checkpoint result: 3/3 passed, 0 failed, 50 checks ===
-=== PASS build/bin/test_checkpoint ===
-=== RUN build/bin/test_glr ===
-=== test_glr (3 tests) ===
-[OK]   glr_block_forward_shape
-[OK]   glr_block_backward_has_grads
-  GLR tiny LM initial_loss=3.70457 final_loss=0.00235
-[OK]   glr_tiny_lm_forward_and_train_step
-=== test_glr result: 3/3 passed, 0 failed, 146 checks ===
-=== PASS build/bin/test_glr ===
-=== RUN build/bin/test_ops ===
-=== test_ops (10 tests) ===
-[OK]   add_basic
-[OK]   mul_basic
-[OK]   matmul_basic
-[OK]   matmul_rectangular
-[OK]   relu_basic
-[OK]   softmax_rows_sum_to_one
-[OK]   cross_entropy_basic
-[OK]   cross_entropy_wrong_target
-[OK]   transpose_basic
-[OK]   gather_rows_basic
-=== test_ops result: 10/10 passed, 0 failed, 35 checks ===
-=== PASS build/bin/test_ops ===
-=== RUN build/bin/test_tensor ===
-=== test_tensor (6 tests) ===
-[OK]   tensor_zeros_shape
-[OK]   tensor_ones_fill
-[OK]   tensor_from_vector
-[OK]   tensor_randn_stats
-[OK]   tensor_reshape
-[OK]   tensor_contiguous_strides
-=== test_tensor result: 6/6 passed, 0 failed, 27 checks ===
-=== PASS build/bin/test_tensor ===
-=== RUN build/bin/test_training ===
-=== test_training (3 tests) ===
-[OK]   sgd_updates_parameters
-  initial_loss=0.724366 final_loss=0.000962711
-[OK]   training_loss_decreases_mlp
-[OK]   training_all_parameters_updated
-=== test_training result: 3/3 passed, 0 failed, 11 checks ===
-=== PASS build/bin/test_training ===
-
-Test summary: 6/6 passed, 0 failed
+nvcc -std=c++17 -O2 -I. -c backend/cuda/cuda_kernels.cu -o build/obj/cuda/cuda_kernels.o
+make: nvcc: No such file or directory
 ```
 
-## End-to-End Demo (Actual)
+This is an environment blocker, not a passing CUDA test. CUDA source files and tests are excluded from default builds. **No CUDA compilation, GPU unit test, numerical parity, leak test, utilization, VRAM, Tensor Core, RTX 3060, or GPU training result is claimed.** See `CUDA_BACKEND.md` for the implementation boundary and commands for a CUDA host.
 
-Command:
-```bash
-./build/bin/osmium_train_tiny
-```
+## Full-state checkpoint v3 CPU experiment
 
-Output:
-```text
-=== Osmium Phase 1: tiny training + inference demo ===
-Backends:
-  - cpu available=yes f32=1 f16=0 notes=Reference CPU backend (f32). Phase 1 baseline.
-  - vulkan available=no f32=1 f16=1 notes=Skeleton only. NOT IMPLEMENTED in this environment (no Vulkan SDK/driver).
+Commands: `./build/bin/train_streaming`, then `./build/bin/train_streaming --resume --ckpt /tmp/osmium_stream_train.ckpt --log /tmp/osmium_stream_train_resume.log`.
 
-Training TinyMLP on XOR (4 samples, 2 classes)...
-  step=0 loss=0.724366
-  step=50 loss=0.05328
-  step=100 loss=0.0082037
-  step=150 loss=0.00437691
-  step=200 loss=0.0028224
-  step=250 loss=0.0020056
-  step=300 loss=0.00150837
-  step=350 loss=0.00118369
-  step=399 loss=0.000962711
-Training done. initial_loss=0.724366 final_loss=0.000962711 time_ms=3.23206
-Predictions (expect 0,0,1,1): 0,0,1,1
-Checkpoint saved: yes path=build/tiny_mlp_checkpoint.bin
-Checkpoint loaded: yes step=400 loss=0.000962711
-Predictions after restore (expect 0,0,1,1): 0,0,1,1
+The deterministic, tiny local byte corpus experiment writes v3 model + AdamW state + dataset fingerprint/order + training config + CPU RNG serialization + scaler metadata + step/epoch/cursor. One run reached step 120 (validation loss 0.83174); resumed run loaded v3 at step 120 and continued to step 240 (step-240 validation loss 0.57275). Full-state reload was confirmed at both endpoints. CPU overall throughput in the final rerun was about 2,171 tokens/s initial invocation and 2,126 tokens/s resumed invocation, peak RSS about 8,320 KB / 8,244 KB, peak tracked tensor bytes 1,306,892. These numbers describe a small CPU smoke test only, not model scale or quality.
 
-RESULT: PASS
-```
+## Obsidian compact format benchmark
 
-## What Was Verified
+Command: `make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`.
 
-- Tensor creation/shape/stride/reshape
-- Core ops: add/mul/matmul/relu/softmax/transpose/gather/cross-entropy
-- Autograd: matmul analytical gradient, numerical gradient checks, ReLU gradient, chain rule, cross-entropy numerical gradient, MLP backward nonzero grads
-- Training: SGD parameter update, AdamW training loop, loss decreases, parameters change
-- Checkpoint: save/load roundtrip, restore preserves inference
-- Runtime: class prediction after checkpoint restore
-- Architecture (GLR): forward shape, backward grads, tiny GLR LM training loss decreases (3.70457 -> 0.00235)
+Synthetic Gaussian weights only; no real model or quality evaluation. Current OBQ1 compact serialized sizes: 52,124 B for 256² and 832,124 B for 1024², versus existing per-tensor INT4 at 32,776 B / 524,296 B. Adaptive prototype MSE is lower for these samples but the output is larger and packed CPU matvec slower than FP32. See `OBSIDIAN.md` for details.
 
-## Not Verified / Not Run
+## 1B target status
 
-- No GPU benchmark (no GPU/Vulkan/CUDA device used)
-- No performance comparison vs PyTorch/other baseline (not measured in this phase)
-- No large-model training
-- No Android/Flip6 on-device execution in this phase
-- No f16/int8 kernels
-
-## Known Issues / Limitations
-
-- CPU f32 only for actual compute.
-- No gradient clipping/NaN guard.
-- GLR is reference unrolled form (not optimized scan kernel).
-- Memory allocator is tracking-only; no pool/mmap/offload.
-- Vulkan/CUDA/ROCm/Intel/NPU backends are not implemented (Vulkan is a skeleton).
-
-## Phase 2 Update (same day, CPU only)
-
-### Additional build
-- `build/bin/test_training_utils` — PASS
-- `build/bin/bench_matmul` — built and run
-
-### Additional tests
-- `test_training_utils`: 3/3 passed, 208 checks
-  - gradient clip norm scaling
-  - NaN/Inf detection
-  - training step with clip + finite guard
-
-### Full suite after Phase 2 changes
-- **7/7 suites passed, 0 failed** (includes previous 6 + training_utils)
-
-### CPU Matmul Benchmark (real measurement, this sandbox)
-Command: `./build/bin/bench_matmul`
-Environment: x86_64, 2 CPU cores
-
-| Size | Threads | Time (ms) | GFLOP/s |
-|---:|---:|---:|---:|
-| 128x128 | 1 | 1.102 | 3.805 |
-| 128x128 | 2 | 0.710 | 5.908 |
-| 256x256 | 1 | 8.947 | 3.750 |
-| 256x256 | 2 | 5.574 | 6.020 |
-| 512x512 | 1 | 78.262 | 3.430 |
-| 512x512 | 2 | 43.613 | 6.155 |
-
-Notes:
-- This is a CPU-only microbenchmark (blocked matmul + std::thread).
-- Not comparable to GPU claims. No CUDA/Vulkan hardware benchmark was run.
-
-## Phase 4/6 Groundwork Update (same day)
-
-### Additional tests
-- `test_safetensors`: 1/1 passed, 48 checks (safetensors F32 roundtrip)
-- `test_data`: 2/2 passed, 8 checks (char tokenizer roundtrip, dataloader batching)
-
-### New modules (built)
-- `runtime/safetensors.cpp` — minimal F32 safetensors writer/reader
-- `data/tokenizer.cpp` — char tokenizer + text dataloader
-
-### Total (this session)
-- All tests built and passing in this environment (CPU-only).
+`./benchmarks/estimate_glr_model.py` reports a formula-only 980,783,616-parameter GLR shape at vocab 32k, dim 1536, hidden 6144, 22 layers; it does not instantiate or train this model. The 1B/20B-token/6-hour RTX 3060 goal remains **unverified and not achieved**. CPU results do not substitute for GPU validation.

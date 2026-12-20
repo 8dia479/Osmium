@@ -53,12 +53,43 @@ inline bool read_floats(Reader& r, std::size_t n, std::vector<float>& out) {
     for (float& x : out) if (!r.f32(x)) return false;
     return true;
 }
-inline bool read_header(Reader& r, uint32_t expected_type) {
+inline bool read_header(Reader& r, uint32_t expected_type, uint32_t& version) {
     const uint8_t magic[8] = {'O','S','O','P','T','1',0,0};
-    uint8_t got[8]; uint32_t version=0, type=0;
-    return r.take(got,8) && std::memcmp(got,magic,8)==0 && r.u32(version) && version==1 && r.u32(type) && type==expected_type;
+    uint8_t got[8]; uint32_t type=0;
+    return r.take(got,8) && std::memcmp(got,magic,8)==0 && r.u32(version) &&
+           (version==1 || version==2) && r.u32(type) && type==expected_type;
+}
+inline void put_param_schema(std::vector<uint8_t>& out,const std::vector<ParamRef>& params) {
+    for(const auto& p:params) {
+        put_u32(out,static_cast<uint32_t>(p.name.size()));
+        out.insert(out.end(),p.name.begin(),p.name.end());
+        put_u32(out,static_cast<uint32_t>(p.tensor.ndim()));
+        for(std::size_t d:p.tensor.shape())put_u64(out,d);
+    }
+}
+inline bool read_param_schema(Reader& r,const std::vector<ParamRef>& params) {
+    for(const auto& p:params) {
+        uint32_t name_len=0,ndim=0;
+        if(!r.u32(name_len)||name_len>(1u<<20)||r.pos>r.bytes.size()||name_len>r.bytes.size()-r.pos)return false;
+        std::string name(name_len,'\0');
+        if(name_len&&!r.take(name.data(),name_len))return false;
+        if(name!=p.name||!r.u32(ndim)||ndim>32||ndim!=p.tensor.ndim())return false;
+        for(uint32_t i=0;i<ndim;++i){uint64_t d=0;if(!r.u64(d)||d!=p.tensor.shape()[i])return false;}
+    }
+    return true;
 }
 }
+
+class LRScheduler {
+public:
+    virtual ~LRScheduler() = default;
+    virtual float lr_at(std::size_t step) const = 0;
+    virtual std::string name() const = 0;
+    // Legacy custom schedulers remain source-compatible, but should override
+    // these to persist their configuration/counters for full resume.
+    virtual std::vector<uint8_t> save_state() const { return {}; }
+    virtual bool load_state(const std::vector<uint8_t>& state) { return state.empty(); }
+};
 
 class Optimizer {
 public:
@@ -108,9 +139,10 @@ public:
     std::vector<uint8_t> save_state() const override {
         using namespace optimizer_state_detail;
         std::vector<uint8_t> out{'O','S','O','P','T','1',0,0};
-        put_u32(out, 1); put_u32(out, 1);
+        put_u32(out, 2); put_u32(out, 1);
         put_f32(out, lr_); put_f32(out, momentum_); put_f32(out, weight_decay_);
         put_u32(out, static_cast<uint32_t>(params_.size()));
+        put_param_schema(out, params_);
         for (std::size_t i=0;i<params_.size();++i) {
             put_u64(out, velocities_[i].size());
             put_floats(out, velocities_[i]);
@@ -120,8 +152,9 @@ public:
     bool load_state(const std::vector<uint8_t>& state) override {
         using namespace optimizer_state_detail;
         Reader r{state};
-        float lr=0, momentum=0, decay=0; uint32_t count=0;
-        if (!read_header(r,1) || !r.f32(lr) || !r.f32(momentum) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        float lr=0, momentum=0, decay=0; uint32_t count=0, version=0;
+        if (!read_header(r,1,version) || !r.f32(lr) || !r.f32(momentum) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        if (version>=2 && !read_param_schema(r,params_)) return false;
         std::vector<std::vector<float>> velocities(count);
         for (std::size_t i=0;i<count;++i) {
             uint64_t n=0;
@@ -179,9 +212,10 @@ public:
     std::vector<uint8_t> save_state() const override {
         using namespace optimizer_state_detail;
         std::vector<uint8_t> out{'O','S','O','P','T','1',0,0};
-        put_u32(out, 1); put_u32(out, 2); put_u64(out, step_);
+        put_u32(out, 2); put_u32(out, 2); put_u64(out, step_);
         put_f32(out, lr_); put_f32(out, beta1_); put_f32(out, beta2_); put_f32(out, eps_); put_f32(out, weight_decay_);
         put_u32(out, static_cast<uint32_t>(params_.size()));
+        put_param_schema(out, params_);
         for (std::size_t i=0;i<params_.size();++i) {
             put_u64(out, m_[i].size()); put_floats(out, m_[i]);
             put_u64(out, v_[i].size()); put_floats(out, v_[i]);
@@ -191,9 +225,10 @@ public:
     bool load_state(const std::vector<uint8_t>& state) override {
         using namespace optimizer_state_detail;
         Reader r{state};
-        uint64_t step=0; uint32_t count=0;
+        uint64_t step=0; uint32_t count=0,version=0;
         float lr=0,beta1=0,beta2=0,eps=0,decay=0;
-        if (!read_header(r,2) || !r.u64(step) || !r.f32(lr) || !r.f32(beta1) || !r.f32(beta2) || !r.f32(eps) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        if (!read_header(r,2,version) || !r.u64(step) || !r.f32(lr) || !r.f32(beta1) || !r.f32(beta2) || !r.f32(eps) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        if (version>=2 && !read_param_schema(r,params_)) return false;
         std::vector<std::vector<float>> m(count), v(count);
         for (std::size_t i=0;i<count;++i) {
             uint64_t mn=0,vn=0;

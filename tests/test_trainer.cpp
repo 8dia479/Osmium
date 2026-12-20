@@ -90,15 +90,27 @@ OSMIUM_TEST(trainer_autosave_checkpoint) {
     SGDOptimizer opt(params, 0.1f);
     TrainConfig cfg; cfg.log_every = 0; cfg.ckpt_every = 2; cfg.ckpt_path = path; cfg.grad_accum_steps = 1;
     Trainer trainer(params, opt, cfg);
+    TrainingResumeState initial_resume;
+    initial_resume.dataset_identity = "unit-test-data";
+    initial_resume.data_ordering = "fixed-order";
+    initial_resume.training_config = "tiny-test-config";
+    initial_resume.epoch = 3;
+    initial_resume.data_cursor = 12;
+    trainer.set_resume_state(initial_resume);
     std::vector<float> x = {0,0,1,1,0,1,1,0}; std::vector<int> y = {0,0,1,1};
     for (std::size_t step=0; step<5; ++step) {
         trainer.train_step({[&]() { return ops::cross_entropy_indices(model.forward(Tensor::from_vector(x,{4,2})), y); }}, 4, step);
     }
     TinyMLP model2(2,4,2,99);
     auto p2 = model2.parameters();
+    SGDOptimizer opt2(p2,0.9f);
+    TrainingResumeState restored;
     CheckpointMeta meta;
-    CHECK(load_checkpoint(path, p2, &meta));
-    CHECK(meta.step == 4 || meta.step == 2); // saved at step 2 and 4
+    CHECK(load_training_checkpoint_v3(path,p2,opt2,nullptr,restored,&meta));
+    CHECK(meta.version==3 && meta.step==4);
+    CHECK(restored.dataset_identity=="unit-test-data");
+    CHECK(restored.training_config=="tiny-test-config");
+    CHECK(restored.epoch==3 && restored.data_cursor==12);
     std::remove(path.c_str());
 }
 
