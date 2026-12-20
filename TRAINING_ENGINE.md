@@ -118,7 +118,7 @@ See `TEST_REPORT.md` for full outputs.
 
 ## 7. Training Stability / Limitations
 
-- Tensor storage and autograd remain host F32 only; reserved F16 dtype is not an implemented storage path.
+- Tensor storage and autograd remain host F32 only; reserved F16 dtype is not an implemented Tensor storage path. Separate software binary16/bfloat16 conversion plus a packed host-side experiment exists, but no operators consume it.
 - Gradient clipping, finite-value checks, gradient accumulation, microbatch splitting, schedulers and streaming data examples exist and have CPU tests.
 - Mixed precision and loss scaling are not implemented; checkpoint scaler values are metadata only.
 - GLR recurrence is a correctness-oriented CPU reference with a dynamic autograd graph, not a fused scan kernel.

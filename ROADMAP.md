@@ -29,7 +29,9 @@ The low-level CUDA sources are deliberately excluded from default CPU builds. Se
 ## Phase 3 — Training optimization (partially prototyped)
 
 - [x] Gradient accumulation, microbatching, activation recompute prototype, mmap text input, gradient clipping, basic LR schedulers.
-- [ ] Verified fused optimizers/kernels, mixed precision, memory-efficient attention, optimizer offload.
+- [x] Software IEEE binary16/bfloat16 conversion and packed host-side representation with round-to-nearest-even, subnormal/special-value and storage/error tests.
+- [ ] Integrate low precision into Tensor storage/ops/autograd, implement loss scaling, and validate numerical parity; current Tensor computation/storage remains F32.
+- [ ] Verified fused optimizers/kernels, memory-efficient attention, optimizer offload.
 - [ ] Separate memory accounting for host allocations, CUDA allocations, activations, optimizer states, and data buffers.
 - [x] Checkpoint v3 stores model/optimizer/built-in scheduler/data metadata/caller RNG blobs and supports checked CPU Trainer split-run restore; loader can enforce dataset/order/config requirements before mutating state.
 - [ ] General exact replay with automatic dataset sampler, RNG-engine and actual mixed-precision scaler restore remains caller/backend dependent.

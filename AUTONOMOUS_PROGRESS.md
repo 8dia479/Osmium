@@ -1,7 +1,7 @@
 # AUTONOMOUS_PROGRESS.md
 
 ## Status
-- Current Phase: Mission 2 checkpoint v3 and optional low-level CUDA source committed; CUDA integration/validation remain hardware-blocked. Mission 3 CPU quantization correctness and GLR layer-wise weight reporting improved; 1B goal remains unachieved.
+- Current Phase: Mission 2 checkpoint v3 and optional low-level CUDA source committed; CUDA integration/validation remain hardware-blocked. Mission 3 CPU quantization, checked resume, and software low-precision conversion coverage improved; CUDA integration/hardware verification and 1B goal remain open.
 - Last update: 2026-12-13
 - Branch: arena/d133ffb1-osmium
 - Current HEAD before Mission 2 changes (pushed): `6049fb66457bbe9d2e9f857b3e8a3b4f22e1ed4c`
@@ -369,4 +369,16 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 - Added `benchmarks/bench_quant_glr_output.cpp`: deterministic tiny GLR character model trained 120 steps on an 80% corpus split; only `lm_head` is replaced with quantized inference, while embeddings/recurrent layers/norm/activation remain F32. Evaluates a contiguous 960-token tail and reports logits error, CE/PPL, and next-token accuracy.
 - Measured: FP32 head 2,432 B, CE 0.354183, PPL 1.425015, 873/960; INT8 per-tensor 612 B, logit MSE 2.58e-4, CE 0.354206, PPL 1.425049, same accuracy; INT8 per-channel 684 B, MSE 1.97e-4, CE 0.353934, PPL 1.424660, same accuracy; INT4 308 B, MSE 0.04796, CE 0.366311, PPL 1.442404, same accuracy.
 - This is projection-only, tiny-model, one contiguous split. It is not full-model quality, statistically meaningful evaluation, speed, GPU, or 1B evidence. Documented in `BENCHMARKS.md`.
-- Next intended feasible Mission 3 work: a tested software FP16/BF16 conversion/storage microbenchmark without falsely integrating it as Tensor or CUDA training storage.
+- Next intended feasible Mission 3 work was a software FP16/BF16 conversion/storage probe; that work is implemented and tested in the section below.
+
+## Autonomous continuation — binary16/bfloat16 software representation (2026-12-13 UTC)
+
+- Added `core/low_precision.hpp/.cpp`: IEEE binary16 and bfloat16 F32 bit conversions, round-to-nearest-even, signed zero, subnormal handling, infinity/NaN handling, and explicit packed host-side uint16 representation with validated F32 decode.
+- Added `tests/test_low_precision.cpp` covering ties-to-even, min-normal/subnormal/overflow, NaN/Inf, 2x storage reduction, random-value reconstruction error, and malformed shape/payload. Targeted result: 4/4, 28 checks.
+- Added `benchmarks/bench_low_precision.cpp`; one 1024² F32 random-value run: 4,194,304 B -> 2,097,152 B; binary16 encode/decode median 12.382/3.836 ms, MSE 6.835e-9, max error 4.883e-4; bfloat16 6.200/0.979 ms, MSE 4.372e-7, max error 3.906e-3.
+- Explicit boundary: core Tensor remains host F32; these conversion buffers are not consumed by ops/autograd/training, do not implement loss scaling, and provide no GPU/Tensor Core result. This is groundwork, not mixed-precision support.
+- Reproduction and limitations added to `BENCHMARKS.md`; roadmap and training-engine docs updated. Next: run all 19 test binaries and benchmarks cleanly, then continue with low-precision checkpoint interoperability/optimizer state and trained-model validation.
+
+### Final verification for low-precision continuation
+- `make -j2 all && make test && make -j2 benchmarks && git diff --check`: PASS; **19/19 test binaries, 17,254 checks, zero failures**. `test_low_precision` 4/4, 28 checks. All benchmark sources—including quantized toy/GLR and low-precision probes—compile under the default CPU toolchain.
+- No CUDA compilation/parity/GPU result is claimed. The low-precision code is a conversion/packed-buffer layer only, outside Tensor storage/autograd/optimizer.
