@@ -405,3 +405,7 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 ### AdamW8bit checkpoint-v3 integration coverage
 - Added an end-to-end checkpoint-v3 save/load test that restores both model parameters and the experimental optimizer's quantized moments/scales, checks metadata/global step, enforces dataset/order/config identity, and compares the next update against uninterrupted execution. Targeted `test_checkpoint` passes 12/12, 1,330 checks.
 - The checkpoint mechanism is verified to transport this optimizer's own serialized state. This does not imply lower numerical error or FP32 AdamW equivalence. Final `make -j2 all && make test && make -j2 benchmarks && git diff --check` passes: **19/19 test binaries, 18,319 checks, zero failures**; benchmark targets are current and compile.
+
+### AdamW8bit toy convergence smoke
+- Added a deterministic TinyMLP XOR CPU smoke training test using the blockwise quantized-moment optimizer (400 steps, four training examples). It reaches loss <0.2 and all four examples classified correctly; targeted `test_training` passes 5/5, 1,050 checks.
+- This is a toy overfit test, not held-out data, language-model quality, FP32-equivalent optimizer behavior, or performance evidence. Full validation after this test: `make -j2 all && make test && make -j2 benchmarks && git diff --check` PASS, **19/19 test binaries, 18,325 checks, zero failures**; all benchmark targets compile.

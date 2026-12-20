@@ -74,6 +74,26 @@ OSMIUM_TEST(training_loss_decreases_mlp) {
     CHECK(pred3 == 1);
 }
 
+OSMIUM_TEST(adamw8bit_tiny_mlp_training_smoke) {
+    TinyMLP model(2,8,2,1234);
+    auto params=model.parameters();
+    AdamW8bitOptimizer opt(params,0.05f,0.9f,0.999f,1e-8f,0.0f,32);
+    const std::vector<float> x_data={0,0,1,1,0,1,1,0};
+    const std::vector<int> targets={0,0,1,1};
+    float initial_loss=0.0f,final_loss=0.0f;
+    for(int step=0;step<400;++step) {
+        opt.zero_grad();
+        Tensor loss=ops::cross_entropy_indices(model.forward(Tensor::from_vector(x_data,{4,2})),targets);
+        if(step==0)initial_loss=loss.data()[0];
+        final_loss=loss.data()[0];loss.backward();opt.step();
+    }
+    Tensor logits=model.forward(Tensor::from_vector(x_data,{4,2}));
+    CHECK(final_loss<initial_loss);
+    CHECK(final_loss<0.2f);
+    for(std::size_t row=0;row<targets.size();++row)
+        CHECK((logits.data()[row*2]>logits.data()[row*2+1]?0:1)==targets[row]);
+}
+
 OSMIUM_TEST(adamw8bit_quantized_state_and_resume) {
     const std::size_t n=1024;
     std::vector<float> init(n),grad(n);
