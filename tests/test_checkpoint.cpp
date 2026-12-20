@@ -74,6 +74,85 @@ OSMIUM_TEST(checkpoint_restore_preserves_inference) {
     std::remove(path.c_str());
 }
 
+OSMIUM_TEST(checkpoint_resumes_adamw_exactly_across_split_run) {
+    const std::vector<float> x_data = {0,0, 1,1, 0,1, 1,0};
+    const std::vector<int> targets = {0,0,1,1};
+    auto train_steps = [&](TinyMLP& model, AdamWOptimizer& opt, int steps) {
+        for (int i=0;i<steps;++i) {
+            opt.zero_grad();
+            Tensor loss = ops::cross_entropy_indices(model.forward(Tensor::from_vector(x_data,{4,2})), targets);
+            loss.backward();
+            opt.step();
+        }
+    };
+
+    TinyMLP uninterrupted(2, 8, 2, 731);
+    auto u_params = uninterrupted.parameters();
+    AdamWOptimizer u_opt(u_params, 0.013f, 0.87f, 0.992f, 1e-7f, 0.002f);
+    train_steps(uninterrupted, u_opt, 20);
+
+    TinyMLP first_half(2, 8, 2, 731);
+    auto a_params = first_half.parameters();
+    AdamWOptimizer a_opt(a_params, 0.013f, 0.87f, 0.992f, 1e-7f, 0.002f);
+    train_steps(first_half, a_opt, 10);
+    const std::string path = "/tmp/osmium_training_state_v2.ckpt";
+    CheckpointMeta meta; meta.step = 10; meta.loss = 0.25f;
+    CHECK(save_training_checkpoint(path, a_params, a_opt, meta));
+
+    TinyMLP resumed(2, 8, 2, 9999);
+    auto r_params = resumed.parameters();
+    AdamWOptimizer r_opt(r_params, 0.5f); // saved hyperparameters must be restored too
+    CheckpointMeta restored_meta;
+    CHECK(load_training_checkpoint(path, r_params, r_opt, &restored_meta));
+    CHECK(restored_meta.version == 2);
+    CHECK(restored_meta.format == "osmium-checkpoint-v2");
+    CHECK(restored_meta.step == 10);
+    CHECK_NEAR(r_opt.get_lr(), u_opt.get_lr(), 0.0f);
+
+    train_steps(uninterrupted, u_opt, 0); // already trained 20 steps
+    // Continue only the interrupted run from its exact optimizer state.
+    train_steps(resumed, r_opt, 10);
+    auto u_after = uninterrupted.parameters();
+    for (std::size_t p=0;p<u_after.size();++p)
+        for (std::size_t j=0;j<u_after[p].tensor.numel();++j)
+            CHECK_NEAR(u_after[p].tensor.data()[j], r_params[p].tensor.data()[j], 1e-7f);
+    std::remove(path.c_str());
+}
+
+OSMIUM_TEST(checkpoint_resumes_sgd_momentum_exactly) {
+    const std::vector<float> x_data = {0,0, 1,1, 0,1, 1,0};
+    const std::vector<int> targets = {0,0,1,1};
+    auto train_steps = [&](TinyMLP& model, SGDOptimizer& opt, int steps) {
+        for (int i=0;i<steps;++i) {
+            opt.zero_grad();
+            Tensor loss = ops::cross_entropy_indices(model.forward(Tensor::from_vector(x_data,{4,2})), targets);
+            loss.backward(); opt.step();
+        }
+    };
+    TinyMLP full(2, 6, 2, 871);
+    auto full_params = full.parameters();
+    SGDOptimizer full_opt(full_params, 0.025f, 0.8f, 0.001f);
+    train_steps(full, full_opt, 12);
+
+    TinyMLP part(2, 6, 2, 871);
+    auto part_params = part.parameters();
+    SGDOptimizer part_opt(part_params, 0.025f, 0.8f, 0.001f);
+    train_steps(part, part_opt, 4);
+    const std::string path = "/tmp/osmium_sgd_state_v2.ckpt";
+    CheckpointMeta meta; meta.step=4;
+    CHECK(save_training_checkpoint(path, part_params, part_opt, meta));
+
+    TinyMLP resumed(2, 6, 2, 441);
+    auto resumed_params = resumed.parameters();
+    SGDOptimizer resumed_opt(resumed_params, 0.9f);
+    CHECK(load_training_checkpoint(path, resumed_params, resumed_opt));
+    train_steps(resumed, resumed_opt, 8);
+    for (std::size_t p=0;p<full_params.size();++p)
+        for (std::size_t i=0;i<full_params[p].tensor.numel();++i)
+            CHECK_NEAR(full_params[p].tensor.data()[i], resumed_params[p].tensor.data()[i], 1e-7f);
+    std::remove(path.c_str());
+}
+
 OSMIUM_TEST(checkpoint_save_rejects_unsupported_metadata_version) {
     TinyMLP model(2, 4, 2, 17);
     auto params = model.parameters();

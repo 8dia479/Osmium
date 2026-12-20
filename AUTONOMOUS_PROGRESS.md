@@ -204,7 +204,7 @@
 
 ### Existing code survey
 - Read and assessed tensor/autograd, CPU F32 ops, backend registry, Vulkan skeleton, optimizer/trainer/checkpoint, tokenizer/streaming loader, GLR, quantization, mmap/memory tracker, safetensors/GGUF, two-process distributed reference, tests and Makefile.
-- CUDA device storage/operators/autograd are absent; Vulkan backend reports unavailable. Existing auto-gradient/checkpointing/quantization/streaming components are CPU-only. Existing trainer checkpoint saves model parameters/meta only; optimizer moments, scheduler state, data cursor and RNG are NOT checkpointed. Thus prior example verifies model-weight reload, not exact training-state resume.
+- CUDA device storage/operators/autograd are absent; Vulkan backend reports unavailable. Existing auto-gradient/checkpointing/quantization/streaming components are CPU-only. At survey time the trainer checkpoint saved parameters/meta only (changed later in this pass; see the training-state continuation below). Scheduler state/RNG remain outside checkpoints, and generic data cursor persistence is not yet implemented.
 
 ### Implemented this pass
 1. **Shape/tensor overflow safety:** `core/shape.hpp` now checked-add/multiply for numel and contiguous strides; empty shapes return zero strides without overflowing. Tests cover overflowing extents and empty tensors with large extents.
@@ -233,9 +233,20 @@
 - Current sandbox CPU measurements are not RTX3060/Mobile measurements.
 
 ### Next work
-1. Implement versioned full training-state checkpoint (optimizer moments/step, scheduler, data cursor/RNG) and exact split-run-vs-uninterrupted test.
+1. Complete training-state persistence with scheduler and generic sampler/data cursor/RNG; exact equivalence currently verified for model+AdamW/SGD only, with deterministic stream cursor derived in the example.
 2. Add proper parameterized dense decoder/model config, numerical gradchecks, benchmark/perf baselines and make CI-friendly target structure.
 3. Continue CUDA backend source/tooling preparation without claiming compile/runtime success until CUDA is available; first verify storage/ops interface before kernels.
 4. Expand Obsidian baseline comparisons/real-model evaluation data workflow; reject or revise current adaptive scheme based on memory+latency results.
 5. Design MoE router/expert paging around measurable explicit host/device budget once tensor/device abstraction exists.
 6. Keep 1B/20B/6h as target until an actual RTX 3060 run verifies throughput, validation, peak VRAM/RAM, checkpoint resume.
+
+### Training-state checkpoint continuation (same mission, implemented after the Obsidian pass)
+- Added versioned optimizer state serialization for SGD (momentum buffers + hyperparameters) and AdamW (step, first/second moments, hyperparameters) in `training/optimizer.hpp`.
+- Added checkpoint format v2 API `save_training_checkpoint` / `load_training_checkpoint`; v2 stores model weights + length-delimited optimizer state. Existing v1 model-only checkpoints remain loadable via `load_checkpoint`; v1 is not accepted by training-state loader. Writes use temp file + rename. The loader rolls model parameters back if optimizer-state validation fails.
+- `Trainer` autosave now writes v2 optimizer state. `examples/train_streaming.cpp` uses v2; for its deterministic fixed-order corpus, training cursor is derived from global optimizer step and split length (cursor is not a generic serialized field). Checkpoint verification reloads model+optimizer.
+- Added split-run equivalence tests for AdamW (moments, step, config) and SGD momentum. Both compare the final parameters with uninterrupted training within 1e-7.
+- Updated test harness to count failed test cases, not individual failed CHECK assertions, preventing unsigned underflow in failure summary.
+- Commands: `make -j2 build/bin/test_checkpoint build/bin/test_trainer build/bin/train_streaming`; `./build/bin/test_checkpoint` PASS 7/7 (157 checks); `./build/bin/test_trainer` PASS 5/5 (72 checks).
+- Real streaming run with v2: clean run 120 steps final val loss 0.83174, 2,155 tok/s overall, peak RSS 8,164KB, peak tensor bytes 1,306,892; resumed from step 120 with derived cursor 3,840 tokens and restored AdamW state, continued to step 240 (step-240 val loss 0.57275), 2,352 tok/s overall, peak RSS 8,420KB. v2 re-load verified at step 240. This is a tiny CPU experiment, not scale evidence.
+- Remaining: scheduler state, generic sampler/data cursor and RNG are not serialized. The example's cursor derivation applies only to fixed-order deterministic data/no dropout.
+- The clean validation immediately before optimizer-state changes passed 18/18. After the continuation, targeted checkpoint/trainer tests passed, then `make -j2 all && make test` passed 18/18 test binaries (**16,016 checks**, 0 failed); dependency tracking rebuilt changed headers correctly. Benchmarks and the streaming example built without warnings; two-part streaming run and v2 re-load completed.

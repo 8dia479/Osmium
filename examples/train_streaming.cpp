@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
     float best_val = 1e30f;
     if (resume) {
         CheckpointMeta meta;
-        if (load_checkpoint(ckpt_path, params, &meta)) {
+        if (load_training_checkpoint(ckpt_path, params, opt, &meta)) {
             start_step = meta.step;
             best_val = meta.loss;
             std::cout << "resumed_from=" << ckpt_path << " step=" << start_step << " ckpt_val_loss=" << best_val << "\n";
@@ -155,6 +155,13 @@ int main(int argc, char** argv) {
     std::cout << "streaming=file-backed(mmap) bounded_batch_buffers=yes\n";
 
     train_loader.reset();
+    if (start_step > 0 && train_loader.total_tokens() > 0) {
+        // This deterministic, unshuffled stream derives its exact cursor from global step.
+        const std::size_t stride = batch_size * seq_len;
+        const std::size_t cursor = (start_step * stride) % train_loader.total_tokens();
+        train_loader.seek(cursor);
+        std::cout << "resumed_train_cursor_tokens=" << cursor << "\n";
+    }
     MemoryManager::instance().reset_stats();
     auto t_start = Clock::now();
     std::size_t tokens_seen = 0;
@@ -210,8 +217,10 @@ int main(int argc, char** argv) {
             CheckpointMeta meta;
             meta.step = step + 1;
             meta.loss = best_val;
-            save_checkpoint(ckpt_path, params, meta);
-            std::cout << "checkpoint_saved=" << ckpt_path << " step=" << (step+1) << "\n";
+            bool saved = save_training_checkpoint(ckpt_path, params, opt, meta);
+            std::cout << "checkpoint_saved=" << ckpt_path << " step=" << (step+1)
+                      << " format=training_state_v2 ok=" << (saved ? "yes" : "no") << "\n";
+            if (!saved) return 3;
         }
     }
 
@@ -237,9 +246,11 @@ int main(int argc, char** argv) {
     {
         OsmiumTinyGLRModel model2(cfg);
         auto p2 = model2.parameters();
+        AdamWOptimizer opt2(p2, 0.9f); // restored optimizer hyperparameters/state should replace this
         CheckpointMeta meta2;
-        bool ok = load_checkpoint(ckpt_path, p2, &meta2);
-        std::cout << "checkpoint_resume_test=" << (ok ? "ok" : "failed") << " loaded_step=" << meta2.step << "\n";
+        bool ok = load_training_checkpoint(ckpt_path, p2, opt2, &meta2);
+        std::cout << "checkpoint_training_state_resume_test=" << (ok ? "ok" : "failed")
+                  << " loaded_step=" << meta2.step << " version=" << meta2.version << "\n";
         if (ok) {
             float val2 = eval_val_loss(model2, val_loader, tok, 20);
             std::cout << "resumed_model_val_loss=" << val2 << "\n";

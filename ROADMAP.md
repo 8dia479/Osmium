@@ -8,7 +8,8 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 - [x] CPU F32 tensor/autograd, ops, basic SGD/AdamW, model/checkpoint, data streaming, gradient accumulation, activation checkpoint prototype, 2-process TCP distributed reference.
 - [x] Safetensors hardening and minimal GGUF v3 F32 reader/writer, with explicit limited support.
 - [x] Tensor shape multiplication/contiguous-stride overflow checks added; malformed checkpoint bounds and transactional load hardening added (tests pending final full run).
-- [ ] Optimizer state included in checkpoints; exact mid-epoch/data cursor/RNG resume.
+- [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
+- [ ] Scheduler state, generic data cursor and RNG state included in checkpoints; exact arbitrary mid-epoch resume.
 - [ ] More finite-difference gradchecks and randomized differential/numerical tests for all ops.
 - [ ] Continuous performance regression baselines and CI integration.
 

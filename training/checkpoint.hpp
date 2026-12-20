@@ -23,4 +23,14 @@ bool load_checkpoint(const std::string& path,
                      std::vector<ParamRef>& params,
                      CheckpointMeta* meta_out = nullptr);
 
+// Version 2 includes optimizer state (currently SGD momentum and AdamW moments).
+bool save_training_checkpoint(const std::string& path,
+                              const std::vector<ParamRef>& params,
+                              const Optimizer& optimizer,
+                              CheckpointMeta meta = {});
+bool load_training_checkpoint(const std::string& path,
+                              std::vector<ParamRef>& params,
+                              Optimizer& optimizer,
+                              CheckpointMeta* meta_out = nullptr);
+
 } // namespace osmium

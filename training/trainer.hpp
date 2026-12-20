@@ -232,7 +232,7 @@ public:
             CheckpointMeta meta;
             meta.step = step_index;
             meta.loss = avg_loss;
-            save_checkpoint(cfg_.ckpt_path, params_, meta);
+            save_training_checkpoint(cfg_.ckpt_path, params_, opt_, meta);
         }
         return m;
     }

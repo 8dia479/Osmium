@@ -41,11 +41,11 @@ inline void check_near(float a, float b, float eps, const std::string& msg, cons
 
 inline int run_all(const std::string& suite) {
     std::cout << "=== " << suite << " (" << registry().size() << " tests) ===\n";
-    int failed_before = failures;
+    int failed_cases = 0;
     for (auto& t : registry()) {
+        int failures_before = failures;
         try {
             t.fn();
-            std::cout << "[OK]   " << t.name << "\n";
         } catch (const std::exception& e) {
             ++failures;
             std::cerr << "[EXC]  " << t.name << ": " << e.what() << "\n";
@@ -53,12 +53,17 @@ inline int run_all(const std::string& suite) {
             ++failures;
             std::cerr << "[EXC]  " << t.name << ": unknown exception\n";
         }
+        if (failures == failures_before) {
+            std::cout << "[OK]   " << t.name << "\n";
+        } else {
+            ++failed_cases;
+            std::cerr << "[FAIL] " << t.name << "\n";
+        }
     }
-    int suite_failed = failures - failed_before;
-    std::cout << "=== " << suite << " result: " << (registry().size() - suite_failed)
-              << "/" << registry().size() << " passed, " << suite_failed << " failed, "
+    std::cout << "=== " << suite << " result: " << (registry().size() - static_cast<std::size_t>(failed_cases))
+              << "/" << registry().size() << " passed, " << failed_cases << " failed, "
               << checks << " checks ===\n";
-    return suite_failed == 0 ? 0 : 1;
+    return failed_cases == 0 ? 0 : 1;
 }
 
 } // namespace osmium_test

@@ -1,6 +1,9 @@
 #pragma once
 #include "../core/tensor.hpp"
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -11,6 +14,52 @@ struct ParamRef {
     Tensor tensor;
 };
 
+namespace optimizer_state_detail {
+inline void put_u32(std::vector<uint8_t>& out, uint32_t v) {
+    for (int i=0;i<4;++i) out.push_back(static_cast<uint8_t>(v >> (8*i)));
+}
+inline void put_u64(std::vector<uint8_t>& out, uint64_t v) {
+    for (int i=0;i<8;++i) out.push_back(static_cast<uint8_t>(v >> (8*i)));
+}
+inline void put_f32(std::vector<uint8_t>& out, float v) {
+    uint32_t bits = 0; std::memcpy(&bits, &v, sizeof(bits)); put_u32(out, bits);
+}
+struct Reader {
+    const std::vector<uint8_t>& bytes;
+    std::size_t pos = 0;
+    bool take(void* dst, std::size_t n) {
+        if (pos > bytes.size() || n > bytes.size() - pos) return false;
+        if (n) std::memcpy(dst, bytes.data() + pos, n);
+        pos += n; return true;
+    }
+    bool u32(uint32_t& v) {
+        uint8_t b[4]; if (!take(b,4)) return false;
+        v = uint32_t(b[0]) | (uint32_t(b[1])<<8) | (uint32_t(b[2])<<16) | (uint32_t(b[3])<<24); return true;
+    }
+    bool u64(uint64_t& v) {
+        uint8_t b[8]; if (!take(b,8)) return false;
+        v = 0; for (int i=0;i<8;++i) v |= uint64_t(b[i]) << (8*i); return true;
+    }
+    bool f32(float& v) {
+        uint32_t bits; if (!u32(bits)) return false; std::memcpy(&v, &bits, sizeof(v)); return std::isfinite(v);
+    }
+};
+inline void put_floats(std::vector<uint8_t>& out, const std::vector<float>& v) {
+    for (float x : v) put_f32(out, x);
+}
+inline bool read_floats(Reader& r, std::size_t n, std::vector<float>& out) {
+    if (r.pos > r.bytes.size() || n > (r.bytes.size() - r.pos) / sizeof(float)) return false;
+    out.resize(n);
+    for (float& x : out) if (!r.f32(x)) return false;
+    return true;
+}
+inline bool read_header(Reader& r, uint32_t expected_type) {
+    const uint8_t magic[8] = {'O','S','O','P','T','1',0,0};
+    uint8_t got[8]; uint32_t version=0, type=0;
+    return r.take(got,8) && std::memcmp(got,magic,8)==0 && r.u32(version) && version==1 && r.u32(type) && type==expected_type;
+}
+}
+
 class Optimizer {
 public:
     virtual ~Optimizer() = default;
@@ -19,6 +68,9 @@ public:
     virtual std::string name() const = 0;
     virtual void set_lr(float) {}
     virtual float get_lr() const { return 0.0f; }
+    // Versioned, self-contained optimizer state for exact local resume.
+    virtual std::vector<uint8_t> save_state() const { return {}; }
+    virtual bool load_state(const std::vector<uint8_t>&) { return false; }
 };
 
 class SGDOptimizer : public Optimizer {
@@ -53,6 +105,32 @@ public:
     std::string name() const override { return "SGD"; }
     void set_lr(float lr) override { lr_ = lr; }
     float get_lr() const override { return lr_; }
+    std::vector<uint8_t> save_state() const override {
+        using namespace optimizer_state_detail;
+        std::vector<uint8_t> out{'O','S','O','P','T','1',0,0};
+        put_u32(out, 1); put_u32(out, 1);
+        put_f32(out, lr_); put_f32(out, momentum_); put_f32(out, weight_decay_);
+        put_u32(out, static_cast<uint32_t>(params_.size()));
+        for (std::size_t i=0;i<params_.size();++i) {
+            put_u64(out, velocities_[i].size());
+            put_floats(out, velocities_[i]);
+        }
+        return out;
+    }
+    bool load_state(const std::vector<uint8_t>& state) override {
+        using namespace optimizer_state_detail;
+        Reader r{state};
+        float lr=0, momentum=0, decay=0; uint32_t count=0;
+        if (!read_header(r,1) || !r.f32(lr) || !r.f32(momentum) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        std::vector<std::vector<float>> velocities(count);
+        for (std::size_t i=0;i<count;++i) {
+            uint64_t n=0;
+            if (!r.u64(n) || n > params_[i].tensor.numel() || (n != 0 && n != params_[i].tensor.numel()) || !read_floats(r,static_cast<std::size_t>(n),velocities[i])) return false;
+        }
+        if (r.pos != state.size()) return false;
+        lr_=lr; momentum_=momentum; weight_decay_=decay; velocities_=std::move(velocities);
+        return true;
+    }
 
 private:
     std::vector<ParamRef> params_;
@@ -98,6 +176,35 @@ public:
     std::string name() const override { return "AdamW"; }
     void set_lr(float lr) override { lr_ = lr; }
     float get_lr() const override { return lr_; }
+    std::vector<uint8_t> save_state() const override {
+        using namespace optimizer_state_detail;
+        std::vector<uint8_t> out{'O','S','O','P','T','1',0,0};
+        put_u32(out, 1); put_u32(out, 2); put_u64(out, step_);
+        put_f32(out, lr_); put_f32(out, beta1_); put_f32(out, beta2_); put_f32(out, eps_); put_f32(out, weight_decay_);
+        put_u32(out, static_cast<uint32_t>(params_.size()));
+        for (std::size_t i=0;i<params_.size();++i) {
+            put_u64(out, m_[i].size()); put_floats(out, m_[i]);
+            put_u64(out, v_[i].size()); put_floats(out, v_[i]);
+        }
+        return out;
+    }
+    bool load_state(const std::vector<uint8_t>& state) override {
+        using namespace optimizer_state_detail;
+        Reader r{state};
+        uint64_t step=0; uint32_t count=0;
+        float lr=0,beta1=0,beta2=0,eps=0,decay=0;
+        if (!read_header(r,2) || !r.u64(step) || !r.f32(lr) || !r.f32(beta1) || !r.f32(beta2) || !r.f32(eps) || !r.f32(decay) || !r.u32(count) || count != params_.size()) return false;
+        std::vector<std::vector<float>> m(count), v(count);
+        for (std::size_t i=0;i<count;++i) {
+            uint64_t mn=0,vn=0;
+            if (!r.u64(mn) || mn > params_[i].tensor.numel() || (mn != 0 && mn != params_[i].tensor.numel()) || !read_floats(r,static_cast<std::size_t>(mn),m[i])) return false;
+            if (!r.u64(vn) || vn > params_[i].tensor.numel() || vn != mn || !read_floats(r,static_cast<std::size_t>(vn),v[i])) return false;
+        }
+        if (r.pos != state.size() || step > std::numeric_limits<std::size_t>::max() || lr < 0.0f || beta1 < 0.0f || beta1 >= 1.0f || beta2 < 0.0f || beta2 >= 1.0f || eps <= 0.0f) return false;
+        step_=static_cast<std::size_t>(step); lr_=lr; beta1_=beta1; beta2_=beta2; eps_=eps; weight_decay_=decay;
+        m_=std::move(m); v_=std::move(v);
+        return true;
+    }
 
 private:
     std::vector<ParamRef> params_;
