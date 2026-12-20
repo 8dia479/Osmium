@@ -356,3 +356,17 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 - Added a two-thread, 24-save test to the checkpoint suite. The final target loads as a complete file whose parameter set and metadata correspond to one writer; it does not accept a torn mixture.
 - Final `make -j2 all && make test && make -j2 benchmarks`: PASS 18/18, **17,226 checks**, zero failures. `test_checkpoint`: 11/11, 1,320 checks.
 - `TEST_REPORT.md`, `ROADMAP.md`, and `AUTONOMOUS_PROGRESS.md` document current result. No CUDA code was compiled or validated.
+
+## Autonomous continuation — trained toy-model quantization output check (2026-12-13 UTC)
+
+- Added `benchmarks/bench_quant_trained.cpp`: trains TinyMLP on four XOR samples for 400 CPU AdamW updates, then replaces each Linear with QuantizedLinear and measures logits MSE/max error, exact four-example accuracy, and total weight+bias storage.
+- Result: FP32 168 B, 4/4; INT8 per-tensor 80 B, logits MSE 5.10e-4 / max 0.0520 / 4/4; INT8 per-output-channel 112 B, MSE 1.54e-4 / max 0.0220 / 4/4; packed INT4 64 B, MSE 0.286 / max 0.932 / 4/4.
+- This is deliberately labeled a four-example toy smoke test, not an independent validation set or language-model quality result. INT4 causes high logit distortion despite unchanged decisions on this tiny task. No GPU/speed claim.
+- `BENCHMARKS.md` now includes the reproduction and limitations. Next run the full CPU suite and benchmark build, then commit/push if clean. Continue with trained GLR output distortion and checkpoint/cursor semantics; CUDA remains blocked by environment.
+
+## Autonomous continuation — trained tiny-GLR output-head quantization (2026-12-13 UTC)
+
+- Added `benchmarks/bench_quant_glr_output.cpp`: deterministic tiny GLR character model trained 120 steps on an 80% corpus split; only `lm_head` is replaced with quantized inference, while embeddings/recurrent layers/norm/activation remain F32. Evaluates a contiguous 960-token tail and reports logits error, CE/PPL, and next-token accuracy.
+- Measured: FP32 head 2,432 B, CE 0.354183, PPL 1.425015, 873/960; INT8 per-tensor 612 B, logit MSE 2.58e-4, CE 0.354206, PPL 1.425049, same accuracy; INT8 per-channel 684 B, MSE 1.97e-4, CE 0.353934, PPL 1.424660, same accuracy; INT4 308 B, MSE 0.04796, CE 0.366311, PPL 1.442404, same accuracy.
+- This is projection-only, tiny-model, one contiguous split. It is not full-model quality, statistically meaningful evaluation, speed, GPU, or 1B evidence. Documented in `BENCHMARKS.md`.
+- Next intended feasible Mission 3 work: a tested software FP16/BF16 conversion/storage microbenchmark without falsely integrating it as Tensor or CUDA training storage.

@@ -56,6 +56,18 @@ In this final recorded rerun, both INT8 paths were slower than F32 (about 1.2x a
 
 For a layer-wise weight-only report on an initialized GLR reference model, run `make -j2 build/bin/bench_quant_glr && ./build/bin/bench_quant_glr`. One run on the deterministic 123,328-parameter config (vocab 256, dim 64, hidden 128, 2 layers) measured FP32 493,312 B, per-tensor INT8 123,528 B (aggregate parameter MSE 7.88e-7), per-channel INT8 137,192 B (3.70e-7), and packed INT4 61,864 B (2.58e-4). The report prints each tensor separately. These are untrained initialized weights; this does not measure model output distortion, loss, perplexity, generation quality, or trained-model accuracy. See `AUTONOMOUS_PROGRESS.md` for implementation/test record.
 
+## Trained toy-model quantization output check (not language quality)
+
+Reproduce with `make -j2 build/bin/bench_quant_trained && ./build/bin/bench_quant_trained`. It trains a TinyMLP on four XOR examples for 400 CPU AdamW steps, then compares logits using quantized linear layers (F32 biases, dynamic per-tensor INT8 activations, F32 outputs). The same four examples are used for the reported `correct/4`; this is a smoke test, not a held-out evaluation.
+
+Recorded run: FP32 168 weight+bias bytes, 4/4 correct; INT8 per-tensor 80 B, logits MSE 5.10e-4, max error 0.0520, 4/4; INT8 per-output-channel 112 B, MSE 1.54e-4, max error 0.0220, 4/4; packed INT4 64 B, MSE 0.286, max error 0.932, 4/4. This suggests severe INT4 logit distortion despite preserving this tiny task's decisions. It is not evidence for a dense LM's perplexity/generation quality. Quantized compute is inference-only and scalar CPU; no speed measurement or GPU acceleration is claimed.
+
+## Trained tiny-GLR output-head quantization check (CPU only)
+
+Run `make -j2 build/bin/bench_quant_glr_output && ./build/bin/bench_quant_glr_output`. It trains a small character GLR for 120 steps on the first 80% of a deterministic repeated local corpus, then quantizes only the final `lm_head` while leaving embedding, recurrent blocks, normalization and activations F32. It reports output-logit MSE/max error, cross-entropy/perplexity and next-token top-1 on a contiguous 960-token tail. This is a very small single split, not a benchmark-quality corpus or a claim about full-model quantization.
+
+Recorded run: FP32 head 2,432 B, CE 0.354183, PPL 1.425015, 873/960 correct; INT8 per-tensor head 612 B, logits MSE 2.58e-4, CE 0.354206, PPL 1.425049, 873/960; INT8 per-output-channel head 684 B, MSE 1.97e-4, CE 0.353934, PPL 1.424660, 873/960; INT4 head 308 B, MSE 0.04796, CE 0.366311, PPL 1.442404, 873/960. All upstream model components stay F32, so these are projection-only effects and not whole-model compression results. No speed or GPU claim.
+
 ## Optional CUDA operation benchmark / monitoring (not run here)
 
 On a CUDA toolkit + GPU host: `make cuda-probe`, `make cuda-test`, `make cuda-bench`; use `bash scripts/gpu_monitor.sh 1 20` concurrently for utilization/VRAM samples. CUDA benchmark is a naive F32 kernel and explicitly reports no Tensor Core use. The sources are not CUDA-compiled or GPU-validated in this sandbox. An estimate based on measured sustained FLOP/s is available via `./benchmarks/estimate_gpu_training.py --params ... --tokens ... --sustained-tflops ...`; it is an idealized compute estimate, not a training measurement.
