@@ -68,6 +68,10 @@ Run `make -j2 build/bin/bench_quant_glr_output && ./build/bin/bench_quant_glr_ou
 
 Recorded run: FP32 head 2,432 B, CE 0.354183, PPL 1.425015, 873/960 correct; INT8 per-tensor head 612 B, logits MSE 2.58e-4, CE 0.354206, PPL 1.425049, 873/960; INT8 per-output-channel head 684 B, MSE 1.97e-4, CE 0.353934, PPL 1.424660, 873/960; INT4 head 308 B, MSE 0.04796, CE 0.366311, PPL 1.442404, 873/960. All upstream model components stay F32, so these are projection-only effects and not whole-model compression results. No speed or GPU claim.
 
+## Experimental 8-bit AdamW moment-state storage (CPU reference)
+
+`AdamW8bitOptimizer` keeps model parameters and gradients in F32 and performs scalar CPU AdamW arithmetic in F32, but stores first/second moments as blockwise signed/unsigned 8-bit arrays with one F32 scale per block. For 1,024 parameters and block size 128, the test-observed state payload is 2,112 B versus 8,192 B for two dense FP32 moments (74.2% smaller, excluding allocator/object overhead). This is a storage prototype, not an optimizer speed result or a drop-in numerical-equivalence claim. It is not fused, CUDA-backed, or integrated with mixed precision. Checkpoint serialization and split-run restore are covered by `adamw8bit_quantized_state_and_resume`; quantization is lossy across updates, and convergence/large-model training quality are unmeasured. The approximately 1B-parameter scale arithmetic is about 2.03 GB of moment arrays+scales rather than 8 GB of FP32 moments at block size 256, before parameters, gradients, activations, allocator overhead, and all other runtime state; this is an estimate, not a GPU memory measurement.
+
 ## Software binary16/bfloat16 conversion probe (not mixed-precision training)
 
 Run `make -j2 build/bin/bench_low_precision && ./build/bin/bench_low_precision`. This converts 1,048,576 seeded Gaussian F32 values to a packed 16-bit host representation and back; it reports median software encode/decode times over five timed repetitions and round-trip error.

@@ -74,6 +74,36 @@ OSMIUM_TEST(training_loss_decreases_mlp) {
     CHECK(pred3 == 1);
 }
 
+OSMIUM_TEST(adamw8bit_quantized_state_and_resume) {
+    const std::size_t n=1024;
+    std::vector<float> init(n),grad(n);
+    for(std::size_t i=0;i<n;++i){init[i]=0.2f*std::sin(static_cast<float>(i)*0.03f);grad[i]=0.1f*std::cos(static_cast<float>(i)*0.07f);}
+    Tensor wa=Tensor::from_vector(init,{n},DType::F32,Device::cpu(),true);
+    AdamW8bitOptimizer a({{"w",wa}},0.003f,0.9f,0.99f,1e-8f,0.001f,128);
+    auto apply=[&](AdamW8bitOptimizer& opt,Tensor& w,const std::vector<float>& g){
+        opt.zero_grad();
+        Tensor loss=ops::sum(ops::mul(w,Tensor::from_vector(g,{g.size()})));
+        loss.backward();opt.step();
+    };
+    for(int i=0;i<5;++i)apply(a,wa,grad);
+    CHECK(a.step_count()==5);
+    CHECK(a.state_bytes()==2*n+2*(n/128)*sizeof(float));
+    CHECK(a.state_bytes()<2*n*sizeof(float));
+    const auto state=a.save_state();
+    CHECK(!state.empty());
+    Tensor wb=Tensor::from_vector(std::vector<float>(wa.data(),wa.data()+n),{n},DType::F32,Device::cpu(),true);
+    AdamW8bitOptimizer b({{"w",wb}},0.5f,0.3f,0.4f,1e-4f,0.0f,256);
+    CHECK(b.load_state(state));
+    CHECK(b.step_count()==5);
+    for(int i=0;i<4;++i){apply(a,wa,grad);apply(b,wb,grad);}
+    CHECK(a.save_state()==b.save_state());
+    for(std::size_t i=0;i<n;++i)CHECK_NEAR(wa.data()[i],wb.data()[i],0.0f);
+    const auto before=b.save_state();
+    auto truncated=before;truncated.pop_back();
+    CHECK(!b.load_state(truncated));
+    CHECK(b.save_state()==before);
+}
+
 OSMIUM_TEST(training_all_parameters_updated) {
     TinyMLP model(2, 4, 2, 99);
     std::vector<ParamRef> params = model.parameters();

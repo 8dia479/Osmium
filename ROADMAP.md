@@ -4,10 +4,10 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 
 ## Phase 1 — Existing engine stability (partially complete; CPU baseline)
 
-- [x] C++17 build and 18 current CPU test suites pass (`make test` at current work in progress).
+- [x] C++17 build and 19 current CPU test suites pass (`make test`, including Safetensors F16/BF16 and experimental AdamW8bit state tests).
 - [x] CPU F32 tensor/autograd, ops, basic SGD/AdamW, model/checkpoint, data streaming, gradient accumulation, activation checkpoint prototype, 2-process TCP distributed reference.
 - [x] Safetensors F32 support plus explicit F16/BF16 export and import-to-F32 (including mmap reader); minimal GGUF v3 F32 reader/writer, with explicit limits.
-- [x] Tensor shape multiplication/contiguous-stride overflow checks added; malformed checkpoint bounds and transactional load hardening added (tests pending final full run).
+- [x] Tensor shape multiplication/contiguous-stride overflow checks; malformed checkpoint bounds and transactional load hardening, covered by CPU tests.
 - [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
 - [x] Checkpoint v3 stores optimizer/config, built-in scheduler state, global step, epoch/data cursor/order, dataset identity, training-config blob, opaque CPU/GPU RNG blobs, accumulation progress/optional accumulated gradients, scaler metadata, and FNV-1a corruption checksum.
 - [x] Unique same-directory temp-file + fsync + atomic rename; v1/v2 model-only/training-state loading remains supported; concurrent writer, corrupt/truncated, and failed-write preservation tests.
@@ -31,6 +31,7 @@ The low-level CUDA sources are deliberately excluded from default CPU builds. Se
 - [x] Gradient accumulation, microbatching, activation recompute prototype, mmap text input, gradient clipping, basic LR schedulers.
 - [x] Software IEEE binary16/bfloat16 conversion and packed host-side representation with round-to-nearest-even, subnormal/special-value and storage/error tests.
 - [ ] Integrate low precision into Tensor storage/ops/autograd, implement loss scaling, and validate numerical parity; current Tensor computation/storage remains F32.
+- [x] Experimental blockwise INT8 AdamW moment-state storage with serialized-state restore test; F32 params/gradients/math only, lossy state and CPU reference (not fused or performance/quality validated).
 - [ ] Verified fused optimizers/kernels, memory-efficient attention, optimizer offload.
 - [ ] Separate memory accounting for host allocations, CUDA allocations, activations, optimizer states, and data buffers.
 - [x] Checkpoint v3 stores model/optimizer/built-in scheduler/data metadata/caller RNG blobs and supports checked CPU Trainer split-run restore; loader can enforce dataset/order/config requirements before mutating state.

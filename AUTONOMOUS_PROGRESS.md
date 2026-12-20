@@ -394,3 +394,10 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 ### Safetensors F16/BF16 final verification
 - After the file-format changes, `make -j2 all && make test && make -j2 benchmarks && git diff --check` passed: **19/19 binaries, 17,276 checks**, zero failures. `test_safetensors` is now 7/7, 148 checks; all benchmark targets compile.
 - The sandbox still has no `nvcc`, GPU, CUDA devices, or NVIDIA driver; no CUDA source was compiled/run. F16/BF16 file payloads convert to F32; not hardware low-precision training.
+
+## Autonomous continuation — experimental blockwise 8-bit AdamW state
+
+- Added `AdamW8bitOptimizer` as a separately named opt-in CPU prototype. Parameters/gradients and arithmetic remain F32; `m`/`v` moments are stored signed/unsigned INT8 with dynamic F32 scales per block. It serializes its full local state and hyperparameters using optimizer state type 3, with schema checks before mutation.
+- Added test for state footprint, optimizer update continuation from serialized state, and reject-truncated-state without changing live state. Targeted `test_training` passes 4/4, 1,044 checks. Observed payload for 1,024 weights and block 128 is 2,112 B vs 8,192 B FP32 moments (74.2% less, excluding allocator overhead). This verifies storage and deterministic resume of the same quantized implementation, not equivalence to FP32 AdamW or training quality.
+- Review found/fixed a decoder ordering mismatch while adding round-trip coverage: encoded moment bytes and scale payloads are length-prefixed interleaved, so the reader must consume each component in exactly that sequence.
+- Updated `BENCHMARKS.md` with this limited measured storage result and a clearly labeled 1B scale estimate. Final validation: `make -j2 all && make test && make -j2 benchmarks && git diff --check` PASS, **19/19 test binaries, 18,309 checks, zero failures**. Benchmarks compile successfully. No CUDA/GPU claims.
