@@ -1,7 +1,7 @@
 # AUTONOMOUS_PROGRESS.md
 
 ## Status
-- Current Phase: Mission 2 checkpoint v3 implemented; low-level CUDA source prototype prepared but GPU integration/validation incomplete; Obsidian compact format measured
+- Current Phase: Mission 2 checkpoint v3 and optional low-level CUDA source committed; CUDA integration/validation remain hardware-blocked. Mission 3 CPU quantization correctness and GLR layer-wise weight reporting improved; 1B goal remains unachieved.
 - Last update: 2026-12-13
 - Branch: arena/d133ffb1-osmium
 - Current HEAD before Mission 2 changes (pushed): `6049fb66457bbe9d2e9f857b3e8a3b4f22e1ed4c`
@@ -89,7 +89,7 @@
 #### C. INT8/INT4 Quantization (BUILT/TESTED — real quantized compute path)
 - `core/quant.hpp/.cpp`: INT8 per-tensor affine, INT8 per-channel (axis=0/out_channels), INT4 per-tensor packed nibble storage + unpacked compute path; `quantize/dequantize`; MSE/max-abs error helpers; `QuantizedLinear::from_linear()`; dynamic activation int8 quantization; integer matmul path `int32_acc += (int32_t)aw * (int32_t)bw` then dequant+optional bias (NOT FP32 matmul).
 - `tests/test_quant.cpp` PASS 5/5 (8 checks): int8 per-tensor mse=1.1635e-05 max_err=0.00602821; int8 per-channel mse=4.97443e-06; int4 per-tensor mse=0.00436849 max_err=0.108488 bytes=72 vs fp32 512 (7.1x smaller storage); quantized linear mse=9.24071e-05 weight bytes 52 vs 128; per-channel linear mse=0.00036819.
-- Limitation: INT4 uses packed storage but compute dequantizes nibbles to float/int path (no packed int4 kernel); output is dequantized to FP32. Not a full low-bit kernel.
+- Limitation (original version): INT4 weights were packed for storage but expanded before the linear operation. This was superseded in the 2026-12-13 continuation below: current `QuantizedLinear` keeps packed nibbles and performs scalar integer multiply-accumulate after nibble extraction; it is still not a SIMD or hardware INT4 kernel, and outputs are dequantized to FP32.
 
 #### D. Architecture Research (BUILT/BENCHMARKED, small-scale)
 - `architecture/arch_compare.hpp/.cpp`: RWKV-lite, RetNet-lite, Mamba-lite (simplified selective-SSM reference; no real selective-scan kernel) plus existing GLR.
@@ -305,3 +305,31 @@
 3. Tune kernels only after correctness tests on GPU; naive CUDA references are not usable performance kernels.
 4. Obsidian must beat INT4 on real-model memory/quality/speed, not only synthetic error.
 5. No scale ladder, MoE paging, or 1B run until hardware and model training path exist.
+
+## Autonomous continuation — Mission 2/3 CPU quantization correction and measurement (2026-12-13 UTC)
+
+### Scope selected
+Mission 2 CUDA integration remains blocked by missing toolkit/device, so progressed an available Mission 3 item: make INT8/INT4 CPU quantized-linear semantics match their documented storage/accumulation claims, harden quantized data validation, and add layer-wise GLR parameter quantization evidence. This is still preparatory CPU work, not GPU training or proof of 1B viability.
+
+### Implementation
+- `core/quant.cpp`: `QuantizedLinear` now stores actual packed INT4 nibble weights (instead of retaining an unpacked int8 copy); the reference CPU path extracts signed nibble values and accumulates integer products in `int32` before applying scales and bias once per output.
+- Added an explicit reduction-length guard so worst-case `127*127*K` cannot overflow signed int32. Rejects non-finite activations, invalid scales/bias metadata, invalid per-channel axis, malformed quantized payload sizes, and non-finite source tensors before quantization.
+- `QuantizedLinear::weight_bytes()` now reflects the packed INT4 vector plus scales and optional bias, not a theoretical packed size. Dynamic activation quantization remains per-tensor INT8; output remains F32. This remains a scalar CPU reference, not SIMD or accelerated INT4.
+- Added tests proving packed payload size and real total size reduction, numerical behavior, axis/non-finite rejection, malformed data rejection.
+- Added `benchmarks/bench_quant_glr.cpp`: layer-by-layer parameter-only MSE/byte report for deterministically initialized GLR (vocab 256, dim 64, hidden 128, two layers, 123,328 parameters). It explicitly does not claim trained-model quality or output parity.
+
+### Validation and measurements
+- `make -j2 all && make test && make -j2 benchmarks`: PASS, 18/18 binaries; total checks 16,152, zero failed. `test_quant`: 7/7 cases, 31 checks.
+- `./build/bin/bench_quant` run (2-vCPU sandbox, g++ -O2, synthetic seeded matrices):
+  - Final rerun 512x512x512: FP32 78.955ms / 1,048,576 weight B; INT8 per-tensor 95.299ms / 262,148 B / output MSE 0.007613; INT8 per-channel 94.171ms / 264,192 B / MSE 0.005798; INT4 190.653ms / 131,076 B / MSE 1.195.
+  - Final rerun 1x1024x1024: FP32 0.696ms / 4,194,304 weight B; INT8 per-tensor 1.049ms / 1,048,580 B / MSE 0.01313; INT8 per-channel 1.039ms / 1,052,672 B / MSE 0.008933; INT4 1.443ms / 524,292 B / MSE 2.728.
+  - These noisy synthetic CPU matmul cases show INT8 slower than F32 in the final run, and scalar INT4 materially slower with high output error. No hardware acceleration or model quality claim.
+- `./build/bin/bench_quant_glr`: aggregate parameter-only report on initialized small GLR: FP32 493,312 B; INT8 per-tensor 123,528 B / aggregate MSE 7.875e-7; INT8 per-channel 137,192 B / 3.704e-7; INT4 61,864 B / 2.579e-4. `BENCHMARKS.md` documents reproductions, results and limits.
+- `git diff --check` passed. CUDA unchanged and remains uncompiled/unverified; 1B target remains not achieved.
+
+### Next autonomous priorities
+1. Improve Trainer’s resume integration so checkpoint global step, dataset/config identity, and caller-provided RNG state have a coherent first-class API rather than requiring separate manual coordination.
+2. Audit checkpoint v3 save/load bounds and transactional guarantees, add negative cases, and keep resume claims narrow.
+3. Continue CPU-scale dense GLR training/validation smoke tests and trainable parameter quantization/output-distortion reporting; do not equate initialized-weight MSE with quality.
+4. Continue CUDA implementation only as source-level engineering possible without hardware; compilation/parity/training stay unverified until a CUDA host is available.
+5. Keep documenting the gaps: device Tensor/autograd/optimizer, mixed precision, fused/Tensor-Core kernels, real trained-model INT/Q2 comparisons, scale ladder, and 20B-token RTX 3060 benchmark remain open.

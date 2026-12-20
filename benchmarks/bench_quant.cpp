@@ -169,13 +169,14 @@ static void run_case(int M, int K, int N, int warmup, int iters, uint64_t seed) 
 
     BenchRow q4 = bench_quant("quant_int4_per_tensor", QuantType::INT4_PER_TENSOR, A,W,
                               ref, warmup, iters,
-                              "PACKED int4 storage; compute dequantizes nibbles (no int4 kernel)");
+                              "packed weights; scalar nibble extraction + int32 MAC, no int4 kernel");
     print_row(q4);
 
     // also report theoretical storage
     std::cout << "  [storage] fp32_weight=" << (K*N*4) << "B"
-              << " int8_weight=" << (K*N + (int)q8t.weight_bytes - K*N) << "B(total QuantizedLinear)"
-              << " int4_packed_payload=" << ((K*N + 1)/2) << "B(+scales/metadata)"
+              << " int8_total_quantizedlinear=" << q8t.weight_bytes << "B"
+              << " int4_total_quantizedlinear=" << q4.weight_bytes << "B"
+              << " int4_packed_payload=" << ((K*N + 1)/2) << "B"
               << "\n";
 }
 

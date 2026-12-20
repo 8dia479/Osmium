@@ -3,6 +3,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <limits>
+#include <string>
+#include <utility>
 
 namespace osmium {
 
@@ -16,9 +18,14 @@ static inline int8_t clamp_i4(int v) {
     if (v < -7) return -7;
     return static_cast<int8_t>(v);
 }
+static void require_finite_values(const Tensor& t, const char* op) {
+    if (!t.defined()) throw std::runtime_error(std::string(op) + ": undefined tensor");
+    for (std::size_t i=0;i<t.numel();++i)
+        if (!std::isfinite(t.data()[i])) throw std::runtime_error(std::string(op) + ": non-finite input");
+}
 
 QuantizedTensor quantize_per_tensor_int8(const Tensor& t) {
-    if (!t.defined()) throw std::runtime_error("quantize: undefined tensor");
+    require_finite_values(t, "quantize_per_tensor_int8");
     QuantizedTensor q;
     q.type = QuantType::INT8_PER_TENSOR;
     q.shape = t.shape();
@@ -38,10 +45,12 @@ QuantizedTensor quantize_per_tensor_int8(const Tensor& t) {
 }
 
 QuantizedTensor quantize_per_channel_int8(const Tensor& t, std::size_t axis) {
-    if (!t.defined() || t.ndim() != 2) throw std::runtime_error("quantize_per_channel_int8: expects 2D tensor");
+    require_finite_values(t, "quantize_per_channel_int8");
+    if (t.ndim() != 2) throw std::runtime_error("quantize_per_channel_int8: expects 2D tensor");
     QuantizedTensor q;
     q.type = QuantType::INT8_PER_CHANNEL;
     q.shape = t.shape();
+    if (axis > 1) throw std::runtime_error("quantize_per_channel_int8: axis must be 0 or 1");
     q.axis = axis;
     q.packed = 1;
     std::size_t rows = t.shape()[0], cols = t.shape()[1];
@@ -71,7 +80,7 @@ QuantizedTensor quantize_per_channel_int8(const Tensor& t, std::size_t axis) {
 }
 
 QuantizedTensor quantize_per_tensor_int4(const Tensor& t) {
-    if (!t.defined()) throw std::runtime_error("quantize: undefined tensor");
+    require_finite_values(t, "quantize_per_tensor_int4");
     QuantizedTensor q;
     q.type = QuantType::INT4_PER_TENSOR;
     q.shape = t.shape();
@@ -82,9 +91,7 @@ QuantizedTensor quantize_per_tensor_int4(const Tensor& t) {
     float scale = (max_abs == 0.0f) ? 1.0f : (max_abs / 7.0f);
     q.scales = {scale};
     q.zero_points = {0};
-    // store one int4 value per byte for simplicity/correctness (packed nibble format would be smaller;
-    // we report logical int4 quantization and also provide packed-byte size accounting via bytes()).
-    // To be explicit about memory, we pack 2 values into one int8 byte.
+    // Signed two's-complement nibbles, low nibble first; odd payloads leave the final high nibble zero.
     std::size_t n = t.numel();
     q.qdata.assign((n + 1) / 2, 0);
     for (std::size_t i=0;i<n;++i) {
@@ -112,6 +119,12 @@ static inline int8_t unpack_int4(int8_t byte, bool high) {
 Tensor dequantize(const QuantizedTensor& qt) {
     Tensor out = Tensor::zeros(qt.shape, DType::F32, Device::cpu(), false);
     std::size_t n = out.numel();
+    const std::size_t expected_qbytes = qt.type == QuantType::INT4_PER_TENSOR ? n/2+n%2 : n;
+    if (qt.qdata.size() != expected_qbytes) throw std::runtime_error("dequantize: packed data size mismatch");
+    if (qt.type == QuantType::INT4_PER_TENSOR || qt.type == QuantType::INT8_PER_TENSOR) {
+        if (qt.scales.size() != 1 || !std::isfinite(qt.scales[0]) || qt.scales[0] <= 0.0f)
+            throw std::runtime_error("dequantize: invalid per-tensor scale");
+    }
     if (qt.type == QuantType::INT4_PER_TENSOR) {
         float scale = qt.scales.empty() ? 1.0f : qt.scales[0];
         for (std::size_t i=0;i<n;++i) {
@@ -127,7 +140,12 @@ Tensor dequantize(const QuantizedTensor& qt) {
         return out;
     }
     // per-channel 2D
-    if (qt.shape.size() != 2) throw std::runtime_error("dequantize: per-channel expects 2D");
+    if (qt.type != QuantType::INT8_PER_CHANNEL || qt.shape.size() != 2 || qt.axis > 1)
+        throw std::runtime_error("dequantize: invalid per-channel metadata");
+    const std::size_t channels = qt.axis == 0 ? qt.shape[0] : qt.shape[1];
+    if (qt.scales.size() != channels) throw std::runtime_error("dequantize: per-channel scale count mismatch");
+    for (float scale : qt.scales)
+        if (!std::isfinite(scale) || scale <= 0.0f) throw std::runtime_error("dequantize: invalid per-channel scale");
     std::size_t rows = qt.shape[0], cols = qt.shape[1];
     for (std::size_t i=0;i<rows;++i) {
         for (std::size_t j=0;j<cols;++j) {
@@ -140,6 +158,8 @@ Tensor dequantize(const QuantizedTensor& qt) {
 
 QuantizedLinear QuantizedLinear::from_linear(const Tensor& weight, const Tensor& bias, QuantType type) {
     if (!weight.defined() || weight.ndim() != 2) throw std::runtime_error("QuantizedLinear: weight must be 2D (in,out)");
+    if (type != QuantType::INT8_PER_TENSOR && type != QuantType::INT8_PER_CHANNEL && type != QuantType::INT4_PER_TENSOR)
+        throw std::runtime_error("QuantizedLinear: unsupported quantization type");
     QuantizedLinear ql;
     ql.type = type;
     ql.in_features = weight.shape()[0];
@@ -154,20 +174,15 @@ QuantizedLinear QuantizedLinear::from_linear(const Tensor& weight, const Tensor&
         ql.w_q = qt.qdata;
         ql.scales = qt.scales;
     } else {
-        // INT4: store unpacked int8 values for compute simplicity but keep int4 range/quantization.
-        // Weight bytes accounting reflects packed int4.
+        // Keep the actual packed payload; decoding happens in the reference CPU kernel.
         QuantizedTensor qt = quantize_per_tensor_int4(weight);
-        // unpack to int8 for compute path
-        ql.w_q.assign(weight.numel(), 0);
-        for (std::size_t i=0;i<weight.numel();++i) {
-            ql.w_q[i] = unpack_int4(qt.qdata[i/2], (i%2)==1);
-        }
-        ql.scales = qt.scales;
+        ql.w_q = std::move(qt.qdata);
+        ql.scales = std::move(qt.scales);
     }
     if (bias.defined()) {
+        if (bias.numel() != ql.out_features)
+            throw std::runtime_error("QuantizedLinear: bias size must equal out_features");
         ql.bias.assign(bias.data(), bias.data() + bias.numel());
-        // if bias is (1,out) or (out)
-        if (ql.bias.size() != ql.out_features && ql.bias.size() == ql.out_features) {}
     }
     return ql;
 }
@@ -177,35 +192,55 @@ Tensor QuantizedLinear::forward(const Tensor& input) const {
     std::size_t B = input.shape()[0];
     std::size_t In = input.shape()[1];
     if (In != in_features) throw std::runtime_error("QuantizedLinear: input feature mismatch");
-    std::size_t Out = out_features;
+    const std::size_t Out = out_features;
+    if (In > static_cast<std::size_t>(std::numeric_limits<int32_t>::max()) / (127u * 127u))
+        throw std::overflow_error("QuantizedLinear: int32 accumulator could overflow for this reduction size");
+    if (out_features != 0 && in_features > std::numeric_limits<std::size_t>::max() / out_features)
+        throw std::overflow_error("QuantizedLinear: weight size overflow");
+    const std::size_t weight_count = in_features * out_features;
+    const std::size_t expected_weights = type == QuantType::INT4_PER_TENSOR
+        ? weight_count / 2 + weight_count % 2 : weight_count;
+    if (w_q.size() != expected_weights || scales.empty() ||
+        (type == QuantType::INT8_PER_CHANNEL && scales.size() != out_features) ||
+        (type != QuantType::INT8_PER_CHANNEL && scales.size() != 1) ||
+        (!bias.empty() && bias.size() != out_features))
+        throw std::runtime_error("QuantizedLinear: inconsistent packed weight metadata");
+    for (float scale : scales)
+        if (!std::isfinite(scale) || scale <= 0.0f) throw std::runtime_error("QuantizedLinear: invalid weight scale");
+    for (float b : bias)
+        if (!std::isfinite(b)) throw std::runtime_error("QuantizedLinear: non-finite bias");
 
     // Dynamic per-tensor activation quantization to int8.
     float max_abs = 0.0f;
-    for (std::size_t i=0;i<input.numel();++i) max_abs = std::max(max_abs, std::fabs(input.data()[i]));
-    float a_scale = (max_abs == 0.0f) ? 1.0f : (max_abs / 127.0f);
+    for (std::size_t i=0;i<input.numel();++i) {
+        const float x = input.data()[i];
+        if (!std::isfinite(x)) throw std::runtime_error("QuantizedLinear: non-finite activation");
+        max_abs = std::max(max_abs, std::fabs(x));
+    }
+    const float a_scale = max_abs == 0.0f ? 1.0f : max_abs / 127.0f;
     std::vector<int8_t> a_q(input.numel());
-    for (std::size_t i=0;i<input.numel();++i) a_q[i] = clamp_i8(static_cast<int>(std::round(input.data()[i] / a_scale)));
+    for (std::size_t i=0;i<input.numel();++i)
+        a_q[i] = clamp_i8(static_cast<int>(std::round(input.data()[i] / a_scale)));
 
     Tensor out = Tensor::zeros({B, Out}, DType::F32, Device::cpu(), false);
-    // Integer matmul: acc is int32.
+    std::vector<int32_t> accum(Out);
     for (std::size_t b=0;b<B;++b) {
+        std::fill(accum.begin(), accum.end(), 0);
         for (std::size_t k=0;k<In;++k) {
-            int32_t a = static_cast<int32_t>(a_q[b*In + k]);
-            const int8_t* w_row = &w_q[k*Out];
-            float* out_row = out.data() + b*Out;
-            // inner loop over out features
+            const int32_t a = static_cast<int32_t>(a_q[b*In + k]);
+            const std::size_t row_offset = k * Out;
             for (std::size_t o=0;o<Out;++o) {
-                // integer multiply-accumulate
-                int32_t acc_term = a * static_cast<int32_t>(w_row[o]);
-                float scale = (type == QuantType::INT8_PER_CHANNEL) ? (a_scale * scales[o]) : (a_scale * scales[0]);
-                out_row[o] += static_cast<float>(acc_term) * scale;
+                const std::size_t wi = row_offset + o;
+                const int32_t w = type == QuantType::INT4_PER_TENSOR
+                    ? static_cast<int32_t>(unpack_int4(w_q[wi/2], (wi%2)!=0))
+                    : static_cast<int32_t>(w_q[wi]);
+                accum[o] += a * w;
             }
         }
-    }
-    // add bias
-    if (!bias.empty()) {
-        for (std::size_t b=0;b<B;++b) {
-            for (std::size_t o=0;o<Out && o<bias.size();++o) out.data()[b*Out+o] += bias[o];
+        for (std::size_t o=0;o<Out;++o) {
+            const float weight_scale = type == QuantType::INT8_PER_CHANNEL ? scales[o] : scales[0];
+            out.data()[b*Out+o] = static_cast<float>(accum[o]) * (a_scale * weight_scale) +
+                                  (bias.empty() ? 0.0f : bias[o]);
         }
     }
     return out;

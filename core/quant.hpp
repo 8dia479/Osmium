@@ -33,7 +33,7 @@ struct QuantizedLinear {
     QuantType type = QuantType::INT8_PER_TENSOR;
     std::size_t in_features = 0;
     std::size_t out_features = 0;
-    std::vector<int8_t> w_q;      // (in,out) for int8
+    std::vector<int8_t> w_q;      // int8: one value/weight; int4: two signed nibbles/byte, row-major (in,out)
     std::vector<float> scales;    // per-tensor [1] or per-channel [out]
     std::vector<float> bias;      // (out) optional, empty if none
 

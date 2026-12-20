@@ -41,6 +41,21 @@ See `AUTONOMOUS_PROGRESS.md` Mission 4 section for the exact small character mod
 
 `make -j2 build/bin/bench_obsidian && ./build/bin/bench_obsidian`. Synthetic Gaussian data only. Results and limitations are in `OBSIDIAN.md`; current compact serialized adaptive prototype is slower and larger than existing INT4 in the measured case.
 
+## Quantized linear CPU reference (measured, synthetic weights)
+
+Reproduce with `make -j2 build/bin/bench_quant && ./build/bin/bench_quant`. The benchmark compares current F32 matmul with dynamic-activation INT8 per-tensor/per-output-channel and INT4 `QuantizedLinear`. Integer products accumulate in int32; INT4 weights are actually nibble-packed in the weight object but decoded inside the scalar CPU loop. Outputs are dequantized F32. No SIMD-specific or hardware quantized kernel is used. Reported weight bytes include scales (and optional bias, absent in this benchmark), not activation/output memory.
+
+Representative results from one sandbox run (2 vCPU, g++ `-O2`, timings are noisy):
+
+| Case | F32 ms | INT8 per-tensor ms / bytes / output MSE | INT8 per-channel ms / bytes / output MSE | INT4 ms / bytes / output MSE |
+|---|---:|---:|---:|---:|
+| 512x512x512 | 78.955 / 1,048,576 B | 95.299 / 262,148 B / 0.007613 | 94.171 / 264,192 B / 0.005798 | 190.653 / 131,076 B / 1.195 |
+| 1x1024x1024 | 0.696 / 4,194,304 B | 1.049 / 1,048,580 B / 0.01313 | 1.039 / 1,052,672 B / 0.008933 | 1.443 / 524,292 B / 2.728 |
+
+In this final recorded rerun, both INT8 paths were slower than F32 (about 1.2x at 512-square and 1.5x for the single-row case); earlier runs varied, illustrating timing noise. INT4 is about 2.4x slower at 512-square and about 2.1x slower for the 1x1024 vector case. INT4 achieves smaller weight payload but materially higher output error in these tests. These are synthetic random matrices, not trained-model accuracy or end-to-end inference measurements. Earlier `QuantizedLinear` stored INT4 weights expanded internally; this pass corrected it to retain packed nibbles and to accumulate integer products in int32 before dequantization.
+
+For a layer-wise weight-only report on an initialized GLR reference model, run `make -j2 build/bin/bench_quant_glr && ./build/bin/bench_quant_glr`. One run on the deterministic 123,328-parameter config (vocab 256, dim 64, hidden 128, 2 layers) measured FP32 493,312 B, per-tensor INT8 123,528 B (aggregate parameter MSE 7.88e-7), per-channel INT8 137,192 B (3.70e-7), and packed INT4 61,864 B (2.58e-4). The report prints each tensor separately. These are untrained initialized weights; this does not measure model output distortion, loss, perplexity, generation quality, or trained-model accuracy. See `AUTONOMOUS_PROGRESS.md` for implementation/test record.
+
 ## Optional CUDA operation benchmark / monitoring (not run here)
 
 On a CUDA toolkit + GPU host: `make cuda-probe`, `make cuda-test`, `make cuda-bench`; use `bash scripts/gpu_monitor.sh 1 20` concurrently for utilization/VRAM samples. CUDA benchmark is a naive F32 kernel and explicitly reports no Tensor Core use. The sources are not CUDA-compiled or GPU-validated in this sandbox. An estimate based on measured sustained FLOP/s is available via `./benchmarks/estimate_gpu_training.py --params ... --tokens ... --sustained-tflops ...`; it is an idealized compute estimate, not a training measurement.
