@@ -1,14 +1,15 @@
 # AUTONOMOUS_PROGRESS.md
 
 ## Status
-- Current Phase: Multi-phase autonomous pass completed to environment limits
+- Current Phase: Phase 1 CPU stability improved; Phase 4 Obsidian CPU prototype; GPU/MoE/scaling phases remain incomplete
 - Last update: 2026-12-13
 - Branch: arena/d133ffb1-osmium
+- Current HEAD (pushed): `efb1215915bb12b3773bc3436446b28e889eeb62`
 
 ## Environment constraints (real)
 - x86_64 Debian sandbox, 2 CPU cores, 3.8 GiB RAM, g++ 12.2, make, python3
 - No cmake/ninja, no Vulkan SDK/driver/GPU, no CUDA/ROCm/oneAPI, no Android NDK
-- No phone SSH reachability from sandbox (provided phone endpoint unreachable due to egress restriction); cannot run on Flip6
+- Phone endpoint TCP connects from this sandbox but SSH banner/kex is reset by the remote side; cannot run on Flip6 from here
 - Allowed egress: github.com, codeload.github.com, api.github.com, pypi.org, files.pythonhosted.org
 - Rule: do not fake GPU/hardware/benchmark results
 
@@ -249,10 +250,10 @@
 - Commands: `make -j2 build/bin/test_checkpoint build/bin/test_trainer build/bin/train_streaming`; `./build/bin/test_checkpoint` PASS 7/7 (157 checks); `./build/bin/test_trainer` PASS 5/5 (72 checks).
 - Real streaming run with v2: clean run 120 steps final val loss 0.83174, 2,155 tok/s overall, peak RSS 8,164KB, peak tensor bytes 1,306,892; resumed from step 120 with derived cursor 3,840 tokens and restored AdamW state, continued to step 240 (step-240 val loss 0.57275), 2,352 tok/s overall, peak RSS 8,420KB. v2 re-load verified at step 240. This is a tiny CPU experiment, not scale evidence.
 - Remaining: scheduler state, generic sampler/data cursor and RNG are not serialized. The example's cursor derivation applies only to fixed-order deterministic data/no dropout.
-- The clean validation immediately before optimizer-state changes passed 18/18. After the continuation, targeted checkpoint/trainer tests passed, then `make -j2 all && make test` passed 18/18 test binaries (**16,016 checks**, 0 failed); dependency tracking rebuilt changed headers correctly. Benchmarks and the streaming example built without warnings; two-part streaming run and v2 re-load completed.
+- The clean validation immediately before optimizer-state changes passed 18/18. After the continuation, targeted checkpoint/trainer tests passed, then `make -j2 all && make test` passed 18/18 test binaries (**16,017 checks**, 0 failed); dependency tracking rebuilt changed headers correctly. Benchmarks and the streaming example built without warnings; two-part streaming run and v2 re-load completed.
 
 ### GLR 1B sizing groundwork (formula only)
 - Added `glr_model_parameter_count(const GLRConfig&)` using checked arithmetic and tested against an actually allocated small GLR model parameter total (`test_glr` now 4/4, 147 checks).
 - Added `benchmarks/estimate_glr_model.py` and `BENCHMARKS.md` architecture sizing section. Current GLR shape config vocab=32,000, dim=1,536, hidden=6,144, layers=22 yields exactly 980,783,616 parameters; FP32 weights 3.923 GB decimal, naive FP32 Adam weights+grad+two moments 15.693 GB before activations. The script does not allocate/train the model; this is not a scalable Transformer or 1B run claim.
 - Command verified: `./benchmarks/estimate_glr_model.py`.
-- Final final clean `make clean && make -j2 all && make test` PASS 18/18 binaries, 16,017 checks, 0 failed; `make -j2 benchmarks` and `make -j2 build/bin/train_streaming` build cleanly with 0 warnings.
+- Final clean `make clean && make -j2 all && make test` PASS 18/18 binaries, 16,017 checks, 0 failed; `make -j2 benchmarks` and `make -j2 build/bin/train_streaming` build cleanly with 0 warnings.
