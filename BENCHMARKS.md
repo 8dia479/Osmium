@@ -72,7 +72,7 @@ Recorded run: FP32 head 2,432 B, CE 0.354183, PPL 1.425015, 873/960 correct; INT
 
 Run `make -j2 build/bin/bench_low_precision && ./build/bin/bench_low_precision`. This converts 1,048,576 seeded Gaussian F32 values to a packed 16-bit host representation and back; it reports median software encode/decode times over five timed repetitions and round-trip error.
 
-Recorded run: source 4,194,304 B; both formats 2,097,152 B. Binary16 encode/decode medians 12.382/3.836 ms, MSE 6.835e-9, max error 4.883e-4. Bfloat16 6.200/0.979 ms, MSE 4.372e-7, max error 3.906e-3. This only validates bit conversion and compact host storage. Osmium `Tensor` still stores `std::vector<float>`; computation remains F32. This is not FP16/BF16 Tensor execution, loss scaling, GPU acceleration, or training throughput.
+Recorded run: source 4,194,304 B; both formats 2,097,152 B. Binary16 encode/decode medians 12.382/3.836 ms, MSE 6.835e-9, max error 4.883e-4. Bfloat16 6.200/0.979 ms, MSE 4.372e-7, max error 3.906e-3. This only validates bit conversion and compact host storage. `save_safetensors_low_precision()` now writes standard F16/BF16 safetensors payloads, while both regular and mmap readers convert them into F32 Tensor storage. Osmium `Tensor` still stores `std::vector<float>`; computation remains F32. This is not FP16/BF16 Tensor execution, loss scaling, GPU acceleration, or training throughput.
 
 ## Optional CUDA operation benchmark / monitoring (not run here)
 

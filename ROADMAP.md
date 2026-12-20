@@ -6,7 +6,7 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 
 - [x] C++17 build and 18 current CPU test suites pass (`make test` at current work in progress).
 - [x] CPU F32 tensor/autograd, ops, basic SGD/AdamW, model/checkpoint, data streaming, gradient accumulation, activation checkpoint prototype, 2-process TCP distributed reference.
-- [x] Safetensors hardening and minimal GGUF v3 F32 reader/writer, with explicit limited support.
+- [x] Safetensors F32 support plus explicit F16/BF16 export and import-to-F32 (including mmap reader); minimal GGUF v3 F32 reader/writer, with explicit limits.
 - [x] Tensor shape multiplication/contiguous-stride overflow checks added; malformed checkpoint bounds and transactional load hardening added (tests pending final full run).
 - [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
 - [x] Checkpoint v3 stores optimizer/config, built-in scheduler state, global step, epoch/data cursor/order, dataset identity, training-config blob, opaque CPU/GPU RNG blobs, accumulation progress/optional accumulated gradients, scaler metadata, and FNV-1a corruption checksum.

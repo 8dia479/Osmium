@@ -19,7 +19,7 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: full CPU build/test PASS; **19/19 test binaries passed, 17,254 assertions/checks, 0 failed** (latest rerun after quantization, Trainer-resume, and atomic-checkpoint changes). Benchmark/example builds succeeded with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
+Results: full CPU build/test PASS; **19/19 test binaries passed, 17,276 assertions/checks, 0 failed** (latest rerun after quantization, Trainer-resume, and atomic-checkpoint changes). Benchmark/example builds succeeded with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
@@ -36,7 +36,7 @@ Results: full CPU build/test PASS; **19/19 test binaries passed, 17,254 assertio
 | test_obsidian | 6/6 | 28 |
 | test_ops | 10/10 | 35 |
 | test_quant | 7/7 | 31 |
-| test_safetensors | 6/6 | 126 |
+| test_safetensors | 7/7 | 148 |
 | test_streaming_loader | 2/2 | 14,871 |
 | test_tensor | 6/6 | 27 |
 | test_trainer | 7/7 | 89 |

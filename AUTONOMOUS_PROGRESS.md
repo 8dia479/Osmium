@@ -382,3 +382,15 @@ Mission 2 CUDA integration remains blocked by missing toolkit/device, so progres
 ### Final verification for low-precision continuation
 - `make -j2 all && make test && make -j2 benchmarks && git diff --check`: PASS; **19/19 test binaries, 17,254 checks, zero failures**. `test_low_precision` 4/4, 28 checks. All benchmark sources—including quantized toy/GLR and low-precision probes—compile under the default CPU toolchain.
 - No CUDA compilation/parity/GPU result is claimed. The low-precision code is a conversion/packed-buffer layer only, outside Tensor storage/autograd/optimizer.
+
+## Autonomous continuation — safetensors binary16/bfloat16 interoperability (2026-12-13 UTC)
+
+- Added `save_safetensors_low_precision(path, params, format)` to emit F16 or BF16 typed payloads with little-endian 16-bit elements and standard tensor header/offset metadata.
+- Standard and mmap safetensors readers now accept F16/BF16 and convert values to existing F32 Tensor buffers. Default writer remains F32. Added tests for both formats, multi-tensor offsets, F32 conversion error, file-size reduction and mmap parity; unsupported I64 remains rejected.
+- Hardened mmap header bounds against `header_len + 8` overflow; malformed `UINT64_MAX` header length is rejected by both readers.
+- Targeted `test_safetensors`: 7/7, 148 checks. Full suite still needs rerun for this latest addition; expected total is 19 binaries. Docs updated in `BENCHMARKS.md`, `ROADMAP.md`, and `RUNTIME_ENGINE.md`.
+- Boundary remains: these are file-boundary conversions into F32 tensors, not half storage/autograd/kernel execution. Next perform full test/build, then commit/push. Continue to audit quantized and low-precision model-state serialization without claiming CUDA.
+
+### Safetensors F16/BF16 final verification
+- After the file-format changes, `make -j2 all && make test && make -j2 benchmarks && git diff --check` passed: **19/19 binaries, 17,276 checks**, zero failures. `test_safetensors` is now 7/7, 148 checks; all benchmark targets compile.
+- The sandbox still has no `nvcc`, GPU, CUDA devices, or NVIDIA driver; no CUDA source was compiled/run. F16/BF16 file payloads convert to F32; not hardware low-precision training.

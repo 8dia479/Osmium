@@ -9,13 +9,16 @@ Implemented:
 - Tiny GLR token prediction (argmax) inference
 - End-to-end demo: train -> save checkpoint -> load -> infer
 
-Not implemented:
-- Production model format loader (GGUF/safetensors/ONNX)
-- Quantized weight runtime (int4/int8 packed)
-- Memory-mapped weights
-- Layer streaming/offload for large models
-- Vulkan/CUDA execution backends
-- Tokenizer/sampler/streaming generation API
+Implemented only as limited CPU groundwork:
+- Safetensors F32 plus F16/BF16 export and import-to-F32; minimal GGUF v3 F32 reader/writer (not full format coverage)
+- Reference CPU INT8/INT4 `QuantizedLinear` inference path (INT4 storage packed, scalar compute)
+- MMap-backed F32 safetensors load and one-layer-at-a-time GLR inference prototype
+
+Still not implemented:
+- General production model-format/runtime coverage (including ONNX)
+- Quantized model-wide GLR dispatch or low-bit autograd/training
+- CUDA/Vulkan execution backends integrated into Tensor/autograd
+- General tokenizer/sampler/streaming generation API
 
 ## 2. Runtime Flow
 
@@ -64,9 +67,10 @@ For large models, this is insufficient. See `MEMORY_DESIGN.md`.
 
 ## 6. Low Precision / Large Model Plan
 
-- FP16/BF16 tensor dtypes are declared but not implemented.
-- INT8/INT4 quantized storage is planned.
-- Layered memory manager will load/execute/release layers (or mmap) for models larger than active RAM/VRAM budget.
+- Software binary16/bfloat16 conversion and packed host buffers exist; safetensors can export F16/BF16 and regular/mmap readers convert them to F32.
+- Tensor storage and all current ops/autograd remain F32; there is no F16/BF16 compute, loss scaling, or hardware acceleration.
+- INT8/INT4 quantized linear inference exists as a scalar CPU reference; it is not integrated as model-wide dispatch and quantized training is unsupported.
+- Layer streaming is a small CPU GLR inference prototype, not a general memory-budgeted/offloaded training runtime.
 
 ## 7. Verified Runtime Result
 
