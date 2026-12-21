@@ -185,6 +185,8 @@ public:
 
     void step() override {
         step_++;
+        const float bias1 = 1.0f - std::pow(beta1_, static_cast<float>(step_));
+        const float bias2 = 1.0f - std::pow(beta2_, static_cast<float>(step_));
         for (std::size_t p = 0; p < params_.size(); ++p) {
             auto& t = params_[p].tensor;
             if (!t.defined() || !t.has_grad()) continue;
@@ -196,8 +198,8 @@ public:
                 t.data()[i] -= lr_ * weight_decay_ * t.data()[i];
                 m_[p][i] = beta1_ * m_[p][i] + (1.0f - beta1_) * grad;
                 v_[p][i] = beta2_ * v_[p][i] + (1.0f - beta2_) * grad * grad;
-                float mhat = m_[p][i] / (1.0f - std::pow(beta1_, static_cast<float>(step_)));
-                float vhat = v_[p][i] / (1.0f - std::pow(beta2_, static_cast<float>(step_)));
+                float mhat = m_[p][i] / bias1;
+                float vhat = v_[p][i] / bias2;
                 t.data()[i] -= lr_ * mhat / (std::sqrt(vhat) + eps_);
             }
         }
