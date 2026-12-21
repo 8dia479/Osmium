@@ -69,7 +69,13 @@ Backward closures capture output/input tensor impls. The engine seeds the root g
 - Decoupled weight decay.
 - Bias correction.
 
-Both optimizers operate on a flat list of named parameters (`ParamRef{name, tensor}`).
+### 3.3 Experimental blockwise `AdamW8bitOptimizer`
+
+- Keeps F32 parameters and gradients and performs scalar F32 CPU AdamW math; quantizes first and second moment state to signed/unsigned 8-bit values with one dynamic F32 scale per block.
+- Exposes versioned optimizer-state serialization and has a v3 checkpoint save/restore test plus a deterministic four-example TinyMLP smoke test.
+- Intended only as an opt-in memory-footprint prototype. Its moment quantization is lossy. A four-example XOR smoke comparison reached training CE 0.000953235 versus 0.000958575 for same-seed FP32 AdamW after 400 updates, but final parameter max-absolute difference was 0.558896; this is not held-out or language-model evidence. No fused kernel, CUDA support, speedup, or representative convergence study has been validated.
+
+All optimizers operate on a flat list of named parameters (`ParamRef{name, tensor}`).
 
 ## 4. Loss
 

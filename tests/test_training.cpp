@@ -6,6 +6,7 @@
 #include "../training/checkpoint.hpp"
 
 #include <cstdio>
+#include <algorithm>
 #include <cmath>
 
 using namespace osmium;
@@ -78,18 +79,35 @@ OSMIUM_TEST(adamw8bit_tiny_mlp_training_smoke) {
     TinyMLP model(2,8,2,1234);
     auto params=model.parameters();
     AdamW8bitOptimizer opt(params,0.05f,0.9f,0.999f,1e-8f,0.0f,32);
+    TinyMLP reference(2,8,2,1234);
+    auto reference_params=reference.parameters();
+    AdamWOptimizer reference_opt(reference_params,0.05f,0.9f,0.999f,1e-8f,0.0f);
     const std::vector<float> x_data={0,0,1,1,0,1,1,0};
     const std::vector<int> targets={0,0,1,1};
-    float initial_loss=0.0f,final_loss=0.0f;
+    float initial_loss=0.0f;
     for(int step=0;step<400;++step) {
         opt.zero_grad();
         Tensor loss=ops::cross_entropy_indices(model.forward(Tensor::from_vector(x_data,{4,2})),targets);
         if(step==0)initial_loss=loss.data()[0];
-        final_loss=loss.data()[0];loss.backward();opt.step();
+        loss.backward();opt.step();
+        reference_opt.zero_grad();
+        Tensor reference_loss=ops::cross_entropy_indices(reference.forward(Tensor::from_vector(x_data,{4,2})),targets);
+        reference_loss.backward();reference_opt.step();
     }
     Tensor logits=model.forward(Tensor::from_vector(x_data,{4,2}));
-    CHECK(final_loss<initial_loss);
-    CHECK(final_loss<0.2f);
+    Tensor reference_logits=reference.forward(Tensor::from_vector(x_data,{4,2}));
+    const float quantized_final_loss=ops::cross_entropy_indices(logits,targets).data()[0];
+    const float reference_final_loss=ops::cross_entropy_indices(reference_logits,targets).data()[0];
+    float max_param_diff=0.0f;
+    for(std::size_t p=0;p<params.size();++p)
+        for(std::size_t i=0;i<params[p].tensor.numel();++i)
+            max_param_diff=std::max(max_param_diff,std::fabs(params[p].tensor.data()[i]-reference_params[p].tensor.data()[i]));
+    std::cout<<"  AdamW8bit XOR loss="<<quantized_final_loss<<" FP32 AdamW loss="<<reference_final_loss
+             <<" max_param_diff="<<max_param_diff<<"\n";
+    CHECK(quantized_final_loss<initial_loss);
+    CHECK(quantized_final_loss<0.2f);
+    CHECK(reference_final_loss<0.2f);
+    CHECK(std::isfinite(max_param_diff));
     for(std::size_t row=0;row<targets.size();++row)
         CHECK((logits.data()[row*2]>logits.data()[row*2+1]?0:1)==targets[row]);
 }
