@@ -17,7 +17,9 @@ Command: `./benchmarks/estimate_glr_model.py`.
 
 For the illustrative configuration vocab=32,000, dim=1,536, hidden=6,144, layers=22, the exact current GLR tensor-shape formula yields **980,783,616 parameters**. F32 weights alone are 3.923 GB decimal; a basic FP32 Adam weight+gradient+two-moment estimate is 15.693 GB before activations. The script does not instantiate or train this model. This GLR architecture is the repository's recurrent reference model. A small CPU TransformerLite reference now exists, but neither it nor the GLR estimate is evidence of a validated 1B training path.
 
-## 1B / 20B-token / six-hour target arithmetic
+## TransformerLite parameter and memory lower-bound sizing (formula only)
+
+Run `python3 benchmarks/estimate_transformer_memory.py` (no tensors are allocated). The default illustrative configuration—vocab 32,000, dim 2,048, hidden 8,192, 13 layers, 16 heads, context 2,048—counts **1,007,736,832 parameters** using the current TransformerLite tensor shapes, including separate embedding/head and learned position table. It estimates 16.124 GB for F32 weights+gradients+two F32 Adam moments; 2.047 GB for blockwise INT8 moment arrays/scales; and 10.109 GB for F32 weights+gradients plus that experimental 8-bit state. The attention probability arrays retained by the current eager backward graph alone have a formula lower bound of 3.250 GiB at this configuration. Thus even the simplified F32 + AdamW8bit state plus those attention probabilities exceeds a 12GB card before other activations/workspaces; the code has no GPU execution or activation checkpointing for this model. This is an allocation-free estimate, not VRAM measurement, and the model/reference may need architecture and memory changes to fit. No training or quality claim follows from the parameter count.
 
 Command: `./benchmarks/estimate_training.py` (Python 3 standard library only). Defaults: 1,000,000,000 parameters, 20,000,000,000 tokens, six hours.
 

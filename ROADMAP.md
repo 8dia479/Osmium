@@ -58,7 +58,7 @@ The current prototype is not the finished algorithm; synthetic run currently und
 
 ## Phase 6 — Scale tests
 
-- [x] Add exact GLR parameter-count formula and allocation-free sizing script; a 980,783,616-parameter shape config is now recorded (formula only).
+- [x] Add exact GLR and TransformerLite parameter-count formulas and allocation-free sizing scripts; illustrative counts are recorded as formulas only, not allocations/training.
 - [x] Add small CPU `TransformerLiteModel` reference with learned positions, causal multi-head attention, SwiGLU FFN, exact parameter counter, and causal/gradient tests.
 - [ ] Validate scalable dense decoder architecture, tokenizer/data format, and optimized GPU kernels before the training ladder; TransformerLite is an educational single-sequence F32 reference, not a validated 1B design.
 - [ ] 10M, 100M, 300M, 500M, 1B stepwise tests with loss stability, tokens/s, memory, and exact resume.
