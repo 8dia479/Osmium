@@ -60,6 +60,7 @@ The current prototype is not the finished algorithm; synthetic run currently und
 
 - [x] Add exact GLR and TransformerLite parameter-count formulas and allocation-free sizing scripts; illustrative counts are recorded as formulas only, not allocations/training.
 - [x] Add small CPU `TransformerLiteModel` reference with learned positions, causal multi-head attention, SwiGLU FFN, exact parameter counter, and causal/gradient tests.
+- [x] Add a file-backed CPU TransformerLite training integration example with activation recomputation and v3 checkpoint resume smoke coverage; exact split-run equivalence is not established for this example.
 - [ ] Validate scalable dense decoder architecture, tokenizer/data format, and optimized GPU kernels before the training ladder; TransformerLite is an educational single-sequence F32 reference, not a validated 1B design.
 - [ ] 10M, 100M, 300M, 500M, 1B stepwise tests with loss stability, tokens/s, memory, and exact resume.
 - [ ] Reproducible 20B-token RTX 3060 benchmark protocol.

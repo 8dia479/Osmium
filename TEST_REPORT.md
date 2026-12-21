@@ -47,6 +47,10 @@ Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make te
 
 Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
 
+## TransformerLite streaming-training integration smoke
+
+Built `make -j2 build/bin/train_transformer_streaming`, then ran two separate invocations against the same temporary corpus/checkpoint (`--seq-len 8`, two training steps followed by `--resume` for one step). The first process saved v3 state at step 2 with cursor 16; the second restored step 2/cursor 16 and saved step 3/cursor 24. Both invocations completed forward/backward, AdamW updates, validation, and checkpoint save. A resume attempt using a changed corpus was rejected (exit 3) by the dataset-identity requirement. This demonstrates basic fresh-process pipeline integration and mismatch rejection only; it does not prove uninterrupted-vs-resumed equivalence, universal replay, language quality, or GPU behavior. The synthetic repeated corpus was local and small.
+
 ## CUDA verification status
 
 `make cuda` was attempted and failed as expected:
