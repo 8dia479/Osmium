@@ -28,7 +28,7 @@ The low-level CUDA sources are deliberately excluded from default CPU builds. Se
 
 ## Phase 3 — Training optimization (partially prototyped)
 
-- [x] Gradient accumulation, microbatching, activation recompute prototype, mmap text input, gradient clipping, basic LR schedulers.
+- [x] Gradient accumulation, microbatching, activation recompute prototype (including TransformerLite block-level recompute with gradient parity test), mmap text input, gradient clipping, basic LR schedulers.
 - [x] Software IEEE binary16/bfloat16 conversion and packed host-side representation with round-to-nearest-even, subnormal/special-value and storage/error tests.
 - [ ] Integrate low precision into Tensor storage/ops/autograd, implement loss scaling, and validate numerical parity; current Tensor computation/storage remains F32.
 - [x] Experimental blockwise INT8 AdamW moment-state storage with serialized-state restore test; F32 params/gradients/math only, lossy state and CPU reference (not fused or performance/quality validated).

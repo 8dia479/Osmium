@@ -3,6 +3,7 @@
 #include "../core/ops.hpp"
 #include "../training/checkpoint.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -55,6 +56,28 @@ OSMIUM_TEST(transformer_lite_backprop_and_optimizer_step) {
     Tensor loss_after=ops::cross_entropy_indices(logits_after,{2,3,4,5});
     CHECK(std::isfinite(loss_after.data()[0]));
     CHECK(std::isfinite(before));
+}
+
+OSMIUM_TEST(transformer_lite_activation_checkpointing_matches_gradients) {
+    ArchConfig normal_cfg;normal_cfg.vocab_size=9;normal_cfg.dim=8;normal_cfg.hidden_dim=12;
+    normal_cfg.num_layers=2;normal_cfg.seq_len=4;normal_cfg.num_heads=2;
+    ArchConfig recompute_cfg=normal_cfg;recompute_cfg.activation_checkpointing=true;
+    TransformerLiteModel normal(normal_cfg,17),recomputed(recompute_cfg,17);
+    const std::vector<int> tokens={1,3,2,4};
+    Tensor normal_loss=ops::cross_entropy_indices(normal.forward_tokens(tokens),{3,2,4,5});
+    Tensor recomputed_loss=ops::cross_entropy_indices(recomputed.forward_tokens(tokens),{3,2,4,5});
+    CHECK_NEAR(normal_loss.data()[0],recomputed_loss.data()[0],0.0f);
+    normal_loss.backward();recomputed_loss.backward();
+    auto np=normal.parameters(),rp=recomputed.parameters();
+    CHECK(np.size()==rp.size());
+    float max_grad_diff=0.0f;
+    for(std::size_t p=0;p<np.size();++p) {
+        CHECK(np[p].name==rp[p].name);
+        CHECK(np[p].tensor.has_grad()&&rp[p].tensor.has_grad());
+        for(std::size_t i=0;i<np[p].tensor.numel();++i)
+            max_grad_diff=std::max(max_grad_diff,std::fabs(np[p].tensor.grad().data()[i]-rp[p].tensor.grad().data()[i]));
+    }
+    CHECK(max_grad_diff<1e-5f);
 }
 
 OSMIUM_TEST(transformer_lite_checkpoint_roundtrip_preserves_logits) {

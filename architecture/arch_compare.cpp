@@ -1,4 +1,5 @@
 #include "arch_compare.hpp"
+#include "../training/checkpointing.hpp"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -270,7 +271,14 @@ Tensor TransformerLiteModel::forward_tokens(const std::vector<int>& tokens) {
     if(tokens.empty())throw std::invalid_argument("TransformerLiteModel: token sequence must not be empty");
     if(tokens.size()>cfg_.seq_len)throw std::invalid_argument("TransformerLiteModel: sequence exceeds configured maximum");
     Tensor x=ops::add(ops::gather_rows(embed_,tokens),ops::row_slice(position_,0,tokens.size()));
-    for(auto& block:blocks_)x=block->forward(x);
+    for(auto& block:blocks_) {
+        if(cfg_.activation_checkpointing) {
+            TransformerLiteBlock* block_ptr=block.get();
+            x=checkpointed_forward(x,[block_ptr](const Tensor& input){return block_ptr->forward(input);});
+        } else {
+            x=block->forward(x);
+        }
+    }
     return ops::matmul(ops::rms_norm(x,final_norm_,1e-5f),lm_head_);
 }
 

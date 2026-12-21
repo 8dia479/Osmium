@@ -16,6 +16,7 @@ struct ArchConfig {
     std::size_t num_layers = 2;
     std::size_t seq_len = 16;
     std::size_t num_heads = 4; // used by TransformerLiteModel; must divide dim
+    bool activation_checkpointing = false; // recompute TransformerLite blocks during backward
 };
 
 // --- RWKV-lite (simplified reference) ---

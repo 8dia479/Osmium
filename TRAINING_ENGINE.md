@@ -6,7 +6,7 @@ Implemented (CPU/reference scope):
 - Dynamic reverse-mode autograd and F32 cross-entropy training
 - SGD, AdamW, plus experimental blockwise INT8 AdamW moment-state prototype
 - Atomic model/training checkpoints with resumable built-in optimizer/scheduler state
-- TinyMLP and tiny GLR training smoke tests; single-sequence TransformerLite with causal multi-head attention
+- TinyMLP and tiny GLR training smoke tests; single-sequence TransformerLite with causal multi-head attention and optional block-level activation recomputation
 - Gradient clipping, accumulation/microbatching, LR schedulers, file-backed streaming-loader prototypes, and a two-process TCP CPU distributed reference
 
 Not implemented or not production-ready:

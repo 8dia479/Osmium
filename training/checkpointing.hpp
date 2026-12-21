@@ -2,6 +2,7 @@
 #include "../core/tensor.hpp"
 #include "../core/ops.hpp"
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace osmium {
@@ -81,8 +82,8 @@ inline Tensor checkpointed(const std::function<Tensor(const std::vector<Tensor>&
 
 // Convenience: checkpoint a single-input function.
 inline Tensor checkpointed_forward(const Tensor& input,
-                                   const std::function<Tensor(const Tensor&)>& fn) {
-    return checkpointed([&](const std::vector<Tensor>& ins) { return fn(ins[0]); }, {input});
+                                   std::function<Tensor(const Tensor&)> fn) {
+    return checkpointed([fn=std::move(fn)](const std::vector<Tensor>& ins) { return fn(ins[0]); }, {input});
 }
 
 } // namespace osmium
