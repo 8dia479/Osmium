@@ -1,9 +1,12 @@
 #include "test_common.hpp"
 #include "../architecture/arch_compare.hpp"
 #include "../core/ops.hpp"
+#include "../training/checkpoint.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
+#include <string>
 
 using namespace osmium;
 
@@ -52,6 +55,25 @@ OSMIUM_TEST(transformer_lite_backprop_and_optimizer_step) {
     Tensor loss_after=ops::cross_entropy_indices(logits_after,{2,3,4,5});
     CHECK(std::isfinite(loss_after.data()[0]));
     CHECK(std::isfinite(before));
+}
+
+OSMIUM_TEST(transformer_lite_checkpoint_roundtrip_preserves_logits) {
+    ArchConfig cfg;cfg.vocab_size=10;cfg.dim=8;cfg.hidden_dim=16;cfg.num_layers=1;cfg.seq_len=4;cfg.num_heads=2;
+    TransformerLiteModel source(cfg,41);
+    auto src_params=source.parameters();
+    const std::vector<int> tokens={2,3,4,5};
+    Tensor expected=source.forward_tokens(tokens);
+    const std::string path="/tmp/osmium_transformer_lite_checkpoint.bin";
+    CheckpointMeta meta;meta.step=23;meta.loss=0.25f;
+    CHECK(save_checkpoint(path,src_params,meta));
+    TransformerLiteModel restored(cfg,99);
+    auto dst_params=restored.parameters();
+    CheckpointMeta loaded;
+    CHECK(load_checkpoint(path,dst_params,&loaded));
+    CHECK(loaded.step==23);
+    Tensor actual=restored.forward_tokens(tokens);
+    for(std::size_t i=0;i<expected.numel();++i)CHECK_NEAR(actual.data()[i],expected.data()[i],0.0f);
+    std::remove(path.c_str());
 }
 
 OSMIUM_TEST(transformer_lite_rejects_invalid_config) {
