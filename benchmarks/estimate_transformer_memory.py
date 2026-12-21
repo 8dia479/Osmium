@@ -30,7 +30,8 @@ def main() -> None:
     n = count_params(args.vocab, args.dim, args.hidden, args.layers, args.seq_len, args.heads)
     blocks = (n + args.block_size - 1) // args.block_size
     q8_state = 2 * n + 8 * blocks  # int8 m + uint8 v + two float32 scales per block
-    attention_probs = args.layers * args.heads * args.seq_len * args.seq_len * 4
+    attention_prob_per_layer = args.heads * args.seq_len * args.seq_len * 4
+    attention_probs = args.layers * attention_prob_per_layer
     gib = 1024 ** 3
     print("TransformerLite parameter/memory sizing (formula only; no allocation or training)")
     print(f"architecture=vocab{args.vocab}_dim{args.dim}_hidden{args.hidden}_layers{args.layers}_seq{args.seq_len}_heads{args.heads}")
@@ -39,7 +40,8 @@ def main() -> None:
     print(f"fp32_weights+grads+adam_moments_GB={n*16/1e9:.3f} (excludes activations/workspaces)")
     print(f"adamw8bit_moment_payload_GB={q8_state/1e9:.3f} (F32 master weights/gradients not included)")
     print(f"f32_weights+f32_grads+adamw8bit_state_GB={(8*n+q8_state)/1e9:.3f} (excludes activations/workspaces)")
-    print(f"saved_attention_probability_lower_bound_GiB={attention_probs/gib:.3f} (layers*heads*seq^2*F32; excludes all other activations)")
+    print(f"eager_saved_attention_probabilities_GiB={attention_probs/gib:.3f} (all layer/head probability arrays; excludes other activations)")
+    print(f"block_recompute_probability_peak_GiB={attention_prob_per_layer/gib:.3f} (one layer's probability array; excludes block-boundary and other activations)")
     print("These lower bounds omit allocator overhead, temporary tensors, optimizer metadata and checkpoint buffers.")
     print("The CPU implementation is single-sequence reference code; these estimates are not VRAM measurements or a 1B training claim.")
 

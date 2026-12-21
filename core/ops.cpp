@@ -286,10 +286,10 @@ Tensor causal_multihead_attention(const Tensor& q,const Tensor& k,const Tensor& 
     if(heads==0||D==0||D%heads!=0)throw std::runtime_error("causal_multihead_attention: invalid head count/dimension");
     const std::size_t head_dim=D/heads;
     const float scale=1.0f/std::sqrt(static_cast<float>(head_dim));
-    const std::size_t prob_count=numel({heads,T,T});
-    std::vector<float> probs(prob_count,0.0f);
+    Tensor probs=Tensor::zeros({heads,T,T},DType::F32,Device::cpu(),false);
     Tensor out=make_out({T,D},q.requires_grad()||k.requires_grad()||v.requires_grad());
-    const float* qd=q.data();const float* kd=k.data();const float* vd=v.data();float* od=out.data();
+    const float* qd=q.data();const float* kd=k.data();const float* vd=v.data();
+    float* od=out.data();float* pd=probs.data();
     for(std::size_t h=0;h<heads;++h) {
         const std::size_t hoff=h*head_dim;
         for(std::size_t t=0;t<T;++t) {
@@ -304,12 +304,12 @@ Tensor causal_multihead_attention(const Tensor& q,const Tensor& k,const Tensor& 
                 float score=0.0f;
                 for(std::size_t d=0;d<head_dim;++d)score+=qd[t*D+hoff+d]*kd[s*D+hoff+d];
                 const float e=std::exp(score*scale-max_score);
-                probs[(h*T+t)*T+s]=e;denom+=e;
+                pd[(h*T+t)*T+s]=e;denom+=e;
             }
-            for(std::size_t s=0;s<=t;++s)probs[(h*T+t)*T+s]/=denom;
+            for(std::size_t s=0;s<=t;++s)pd[(h*T+t)*T+s]/=denom;
             for(std::size_t d=0;d<head_dim;++d) {
                 float value=0.0f;
-                for(std::size_t s=0;s<=t;++s)value+=probs[(h*T+t)*T+s]*vd[s*D+hoff+d];
+                for(std::size_t s=0;s<=t;++s)value+=pd[(h*T+t)*T+s]*vd[s*D+hoff+d];
                 od[t*D+hoff+d]=value;
             }
         }
@@ -318,8 +318,9 @@ Tensor causal_multihead_attention(const Tensor& q,const Tensor& k,const Tensor& 
         auto qi=q.impl_ptr(),ki=k.impl_ptr(),vi=v.impl_ptr(),oi=out.impl_ptr();
         auto fn=std::make_shared<GradFn>();fn->name="CausalMultiheadAttentionBackward";
         fn->inputs.push_back(Edge{qi,qi->grad_fn});fn->inputs.push_back(Edge{ki,ki->grad_fn});fn->inputs.push_back(Edge{vi,vi->grad_fn});
-        fn->backward=[qi,ki,vi,oi,probs=std::move(probs),T,D,heads,head_dim,scale](const Tensor&) {
-            const float* qdata=qi->data();const float* kdata=ki->data();const float* vdata=vi->data();const float* go=oi->grad->data();
+        fn->backward=[qi,ki,vi,oi,probs,T,D,heads,head_dim,scale](const Tensor&) {
+            const float* qdata=qi->data();const float* kdata=ki->data();const float* vdata=vi->data();
+            const float* prob_data=probs.data();const float* go=oi->grad->data();
             if(qi->requires_grad)ensure_grad(qi);
             if(ki->requires_grad)ensure_grad(ki);
             if(vi->requires_grad)ensure_grad(vi);
@@ -332,14 +333,14 @@ Tensor causal_multihead_attention(const Tensor& q,const Tensor& k,const Tensor& 
                         float gp=0.0f;
                         for(std::size_t d=0;d<head_dim;++d)gp+=go[t*D+hoff+d]*vdata[s*D+hoff+d];
                         grad_prob[s]=gp;
-                        weighted+=probs[(h*T+t)*T+s]*gp;
+                        weighted+=prob_data[(h*T+t)*T+s]*gp;
                     }
                     for(std::size_t s=0;s<=t;++s) {
-                        const float ds=probs[(h*T+t)*T+s]*(grad_prob[s]-weighted);
+                        const float ds=prob_data[(h*T+t)*T+s]*(grad_prob[s]-weighted);
                         for(std::size_t d=0;d<head_dim;++d) {
                             if(qi->requires_grad)qi->grad->data()[t*D+hoff+d]+=scale*ds*kdata[s*D+hoff+d];
                             if(ki->requires_grad)ki->grad->data()[s*D+hoff+d]+=scale*ds*qdata[t*D+hoff+d];
-                            if(vi->requires_grad)vi->grad->data()[s*D+hoff+d]+=probs[(h*T+t)*T+s]*go[t*D+hoff+d];
+                            if(vi->requires_grad)vi->grad->data()[s*D+hoff+d]+=prob_data[(h*T+t)*T+s]*go[t*D+hoff+d];
                         }
                     }
                 }

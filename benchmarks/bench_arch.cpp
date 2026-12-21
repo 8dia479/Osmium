@@ -136,6 +136,31 @@ static void bench_context_scaling(const std::string& name, ModelFactory factory,
     }
 }
 
+static void bench_transformer_checkpointing() {
+    std::cout << "\n== TransformerLite activation checkpointing (CPU tracked Tensor memory) ==\n";
+    for(bool checkpointing:{false,true}) {
+        ArchConfig c;c.vocab_size=256;c.dim=64;c.hidden_dim=128;c.num_layers=3;c.seq_len=64;c.num_heads=4;
+        c.activation_checkpointing=checkpointing;
+        MemoryManager::instance().reset_stats();
+        TransformerLiteModel model(c,818);
+        auto params=model.parameters();AdamWOptimizer opt(params,1e-3f);
+        std::vector<int> input(c.seq_len),target(c.seq_len);
+        for(std::size_t i=0;i<c.seq_len;++i){input[i]=static_cast<int>((i*17+3)%c.vocab_size);target[i]=static_cast<int>((i*17+20)%c.vocab_size);}
+        float loss_value=0.0f;
+        const auto start=Clock::now();
+        for(int step=0;step<6;++step) {
+            opt.zero_grad();
+            Tensor loss=ops::cross_entropy_indices(model.forward_tokens(input),target);
+            loss_value=loss.data()[0];loss.backward();opt.step();
+        }
+        const double elapsed=ms_since(start,Clock::now());
+        std::cout << "  checkpointing="<<(checkpointing?"on":"off")
+                  << " steps=6 mean_step_ms="<<elapsed/6.0
+                  << " peak_tracked_tensor_bytes="<<MemoryManager::instance().stats().peak_bytes
+                  << " final_train_loss="<<loss_value<<"\n";
+    }
+}
+
 int main(){
     ArchConfig cfg; cfg.vocab_size=32; cfg.dim=64; cfg.hidden_dim=128; cfg.num_layers=2; cfg.seq_len=16;
     std::string corpus;
@@ -189,6 +214,7 @@ int main(){
     bench_context_scaling("RetNet-lite", [](const ArchConfig& c){ return std::make_unique<RetNetLiteModel>(c); }, cfg.vocab_size, 64, 128, 2);
     bench_context_scaling("Mamba-lite", [](const ArchConfig& c){ return std::make_unique<MambaLiteModel>(c); }, cfg.vocab_size, 64, 128, 2);
     bench_context_scaling("Transformer-lite", [](const ArchConfig& c){ return std::make_unique<TransformerLiteModel>(c,345); }, cfg.vocab_size, 64, 128, 2);
+    bench_transformer_checkpointing();
 
     std::cout << "\nNOTE: small synthetic/local corpus; not a language-quality claim. Same config/steps/data for relative comparison. Mamba-lite is a simplified selective-SSM reference (no real selective-scan kernel). Transformer-lite is a single-sequence CPU reference with learned absolute positions and causal multi-head attention.\n";
     std::cout << "NOTE: param counts differ by architecture (GLR 94656, Transformer-lite 87360, RWKV/RetNet/Mamba-lite 78272 at this config) because block structure and position embeddings differ; comparison is same dim/layer/hidden scale.\n";
