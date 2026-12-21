@@ -19,6 +19,9 @@ Tensor mul_scalar(const Tensor& a, float s);
 // Matrix multiply: (M,K) x (K,N) -> (M,N)
 Tensor matmul(const Tensor& a, const Tensor& b);
 
+// Single-sequence causal multi-head self-attention, q/k/v: (T,D), D divisible by heads.
+Tensor causal_multihead_attention(const Tensor& q, const Tensor& k, const Tensor& v, std::size_t heads);
+
 // Transpose 2D: (M,N) -> (N,M)
 Tensor transpose(const Tensor& a);
 

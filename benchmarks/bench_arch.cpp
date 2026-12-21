@@ -176,14 +176,21 @@ int main(){
         auto r=bench_model("Mamba-lite",m,cfg,train_data,val_data,steps);
         print_result(r);
     }
+    {
+        MemoryManager::instance().reset_stats();
+        TransformerLiteModel m(cfg,345);
+        auto r=bench_model("Transformer-lite",m,cfg,train_data,val_data,steps);
+        print_result(r);
+    }
 
     std::cout << "\n== Context-length scaling (train-step time + peak tensor bytes) ==\n";
     bench_context_scaling("GLR", [](const ArchConfig& c){ return std::make_unique<OsmiumTinyGLRModel>(GLRConfig{c.vocab_size,c.dim,c.hidden_dim,c.num_layers,c.seq_len,1e-5f}); }, cfg.vocab_size, 64, 128, 2);
     bench_context_scaling("RWKV-lite", [](const ArchConfig& c){ return std::make_unique<RWKVLiteModel>(c); }, cfg.vocab_size, 64, 128, 2);
     bench_context_scaling("RetNet-lite", [](const ArchConfig& c){ return std::make_unique<RetNetLiteModel>(c); }, cfg.vocab_size, 64, 128, 2);
     bench_context_scaling("Mamba-lite", [](const ArchConfig& c){ return std::make_unique<MambaLiteModel>(c); }, cfg.vocab_size, 64, 128, 2);
+    bench_context_scaling("Transformer-lite", [](const ArchConfig& c){ return std::make_unique<TransformerLiteModel>(c,345); }, cfg.vocab_size, 64, 128, 2);
 
-    std::cout << "\nNOTE: small synthetic/local corpus; not a language-quality claim. Same config/steps/data for relative comparison. Mamba-lite is a simplified selective-SSM reference (no real selective-scan kernel).\n";
-    std::cout << "NOTE: param counts differ by architecture (GLR 94656 vs others 78272 at this config) because block structure differs; comparison is same dim/layer/hidden scale.\n";
+    std::cout << "\nNOTE: small synthetic/local corpus; not a language-quality claim. Same config/steps/data for relative comparison. Mamba-lite is a simplified selective-SSM reference (no real selective-scan kernel). Transformer-lite is a single-sequence CPU reference with learned absolute positions and causal multi-head attention.\n";
+    std::cout << "NOTE: param counts differ by architecture (GLR 94656, Transformer-lite 87360, RWKV/RetNet/Mamba-lite 78272 at this config) because block structure and position embeddings differ; comparison is same dim/layer/hidden scale.\n";
     return 0;
 }

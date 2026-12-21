@@ -1,5 +1,6 @@
 #include "arch_compare.hpp"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace osmium {
@@ -195,5 +196,90 @@ MambaLiteModel::MambaLiteModel(const ArchConfig& cfg): cfg_(cfg) {
 }
 Tensor MambaLiteModel::forward_tokens(const std::vector<int>& tokens){ Tensor x=ops::gather_rows(embed_,tokens); for(auto& b:blocks_) x=b->forward(x); x=ops::rms_norm(x,final_norm_,1e-5f); return ops::matmul(x,lm_head_); }
 std::vector<ParamRef> MambaLiteModel::parameters(){ std::vector<ParamRef> p; p.push_back({"embed",embed_}); for(std::size_t i=0;i<blocks_.size();++i) for(auto& bp:blocks_[i]->parameters()) p.push_back({"blocks."+std::to_string(i)+"."+bp.name,bp.tensor}); p.push_back({"final_norm",final_norm_}); p.push_back({"lm_head",lm_head_}); return p; }
+
+static std::size_t checked_add_count(std::size_t a,std::size_t b) {
+    if(b>std::numeric_limits<std::size_t>::max()-a)throw std::overflow_error("TransformerLite parameter count overflow");
+    return a+b;
+}
+static std::size_t checked_mul_count(std::size_t a,std::size_t b) {
+    if(a&&b>std::numeric_limits<std::size_t>::max()/a)throw std::overflow_error("TransformerLite parameter count overflow");
+    return a*b;
+}
+
+std::size_t transformer_lite_parameter_count(const ArchConfig& cfg) {
+    if(cfg.vocab_size==0||cfg.dim==0||cfg.hidden_dim==0||cfg.num_layers==0||cfg.seq_len==0||
+       cfg.num_heads==0||cfg.dim%cfg.num_heads!=0)
+        throw std::invalid_argument("TransformerLite: invalid model configuration");
+    const std::size_t d2=checked_mul_count(cfg.dim,cfg.dim);
+    const std::size_t dh=checked_mul_count(cfg.dim,cfg.hidden_dim);
+    std::size_t block=checked_mul_count(4,d2);
+    block=checked_add_count(block,checked_mul_count(3,dh));
+    block=checked_add_count(block,checked_mul_count(2,cfg.dim));
+    std::size_t total=checked_mul_count(2,checked_mul_count(cfg.vocab_size,cfg.dim));
+    total=checked_add_count(total,checked_mul_count(cfg.num_layers,block));
+    total=checked_add_count(total,checked_mul_count(cfg.seq_len,cfg.dim));
+    return checked_add_count(total,cfg.dim);
+}
+
+TransformerLiteBlock::TransformerLiteBlock(std::size_t dim,std::size_t hidden_dim,std::size_t heads,
+                                           uint64_t seed,float eps)
+    :dim_(dim),hidden_(hidden_dim),heads_(heads),eps_(eps) {
+    if(dim_==0||hidden_==0||heads_==0||dim_%heads_!=0)
+        throw std::invalid_argument("TransformerLiteBlock: invalid dimensions or head count");
+    norm1_w_=Tensor::ones({dim_},DType::F32,Device::cpu(),true);
+    norm2_w_=Tensor::ones({dim_},DType::F32,Device::cpu(),true);
+    w_q_=xavier_(dim_,dim_,{dim_,dim_},seed+1);
+    w_k_=xavier_(dim_,dim_,{dim_,dim_},seed+2);
+    w_v_=xavier_(dim_,dim_,{dim_,dim_},seed+3);
+    w_o_=xavier_(dim_,dim_,{dim_,dim_},seed+4);
+    w_up_=xavier_(dim_,hidden_,{dim_,hidden_},seed+5);
+    w_gate_=xavier_(dim_,hidden_,{dim_,hidden_},seed+6);
+    w_down_=xavier_(hidden_,dim_,{hidden_,dim_},seed+7);
+}
+
+Tensor TransformerLiteBlock::forward(const Tensor& input) {
+    if(input.ndim()!=2||input.shape()[1]!=dim_)
+        throw std::runtime_error("TransformerLiteBlock expects (T, dim)");
+    Tensor norm=ops::rms_norm(input,norm1_w_,eps_);
+    Tensor q=ops::matmul(norm,w_q_),k=ops::matmul(norm,w_k_),v=ops::matmul(norm,w_v_);
+    Tensor attended=ops::causal_multihead_attention(q,k,v,heads_);
+    Tensor h=ops::add(input,ops::matmul(attended,w_o_));
+    Tensor ffn_input=ops::rms_norm(h,norm2_w_,eps_);
+    Tensor up=ops::matmul(ffn_input,w_up_);
+    Tensor gate=ops::silu(ops::matmul(ffn_input,w_gate_));
+    Tensor ffn=ops::matmul(ops::mul(up,gate),w_down_);
+    return ops::add(h,ffn);
+}
+
+std::vector<ParamRef> TransformerLiteBlock::parameters() {
+    return {{"norm1_w",norm1_w_},{"norm2_w",norm2_w_},{"w_q",w_q_},{"w_k",w_k_},
+            {"w_v",w_v_},{"w_o",w_o_},{"w_up",w_up_},{"w_gate",w_gate_},{"w_down",w_down_}};
+}
+
+TransformerLiteModel::TransformerLiteModel(const ArchConfig& cfg,uint64_t seed):cfg_(cfg) {
+    (void)transformer_lite_parameter_count(cfg_);
+    embed_=Tensor::randn({cfg_.vocab_size,cfg_.dim},0.0f,0.02f,seed+100,DType::F32,Device::cpu(),true);
+    position_=Tensor::randn({cfg_.seq_len,cfg_.dim},0.0f,0.02f,seed+101,DType::F32,Device::cpu(),true);
+    for(std::size_t i=0;i<cfg_.num_layers;++i)
+        blocks_.push_back(std::make_unique<TransformerLiteBlock>(cfg_.dim,cfg_.hidden_dim,cfg_.num_heads,seed+200+i*16));
+    final_norm_=Tensor::ones({cfg_.dim},DType::F32,Device::cpu(),true);
+    lm_head_=xavier_(cfg_.dim,cfg_.vocab_size,{cfg_.dim,cfg_.vocab_size},seed+999);
+}
+
+Tensor TransformerLiteModel::forward_tokens(const std::vector<int>& tokens) {
+    if(tokens.empty())throw std::invalid_argument("TransformerLiteModel: token sequence must not be empty");
+    if(tokens.size()>cfg_.seq_len)throw std::invalid_argument("TransformerLiteModel: sequence exceeds configured maximum");
+    Tensor x=ops::add(ops::gather_rows(embed_,tokens),ops::row_slice(position_,0,tokens.size()));
+    for(auto& block:blocks_)x=block->forward(x);
+    return ops::matmul(ops::rms_norm(x,final_norm_,1e-5f),lm_head_);
+}
+
+std::vector<ParamRef> TransformerLiteModel::parameters() {
+    std::vector<ParamRef> params{{"embed",embed_},{"position",position_}};
+    for(std::size_t i=0;i<blocks_.size();++i)
+        for(const auto& p:blocks_[i]->parameters())params.push_back({"blocks."+std::to_string(i)+"."+p.name,p.tensor});
+    params.push_back({"final_norm",final_norm_});params.push_back({"lm_head",lm_head_});
+    return params;
+}
 
 } // namespace osmium

@@ -4,7 +4,7 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 
 ## Phase 1 — Existing engine stability (partially complete; CPU baseline)
 
-- [x] C++17 build and 19 current CPU test suites pass (`make test`, including Safetensors F16/BF16 and experimental AdamW8bit state tests).
+- [x] C++17 build and 21 current CPU test suites pass (`make test`, including Safetensors F16/BF16, causal attention, TransformerLite, and experimental AdamW8bit coverage).
 - [x] CPU F32 tensor/autograd, ops, basic SGD/AdamW, model/checkpoint, data streaming, gradient accumulation, activation checkpoint prototype, 2-process TCP distributed reference.
 - [x] Safetensors F32 support plus explicit F16/BF16 export and import-to-F32 (including mmap reader); minimal GGUF v3 F32 reader/writer, with explicit limits.
 - [x] Tensor shape multiplication/contiguous-stride overflow checks; malformed checkpoint bounds and transactional load hardening, covered by CPU tests.
@@ -59,7 +59,8 @@ The current prototype is not the finished algorithm; synthetic run currently und
 ## Phase 6 — Scale tests
 
 - [x] Add exact GLR parameter-count formula and allocation-free sizing script; a 980,783,616-parameter shape config is now recorded (formula only).
-- [ ] Define/validate scalable dense decoder architecture and tokenizer/data format before training ladder.
+- [x] Add small CPU `TransformerLiteModel` reference with learned positions, causal multi-head attention, SwiGLU FFN, exact parameter counter, and causal/gradient tests.
+- [ ] Validate scalable dense decoder architecture, tokenizer/data format, and optimized GPU kernels before the training ladder; TransformerLite is an educational single-sequence F32 reference, not a validated 1B design.
 - [ ] 10M, 100M, 300M, 500M, 1B stepwise tests with loss stability, tokens/s, memory, and exact resume.
 - [ ] Reproducible 20B-token RTX 3060 benchmark protocol.
 

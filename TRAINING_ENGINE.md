@@ -2,21 +2,18 @@
 
 ## 1. Scope
 
-Implemented in this phase:
-- Dynamic reverse-mode autograd
-- Basic loss (cross-entropy)
-- SGD and AdamW optimizers
-- Parameter update path
-- Checkpoint save/load
-- End-to-end training demo (TinyMLP XOR)
-- GLR tiny model training smoke test
+Implemented (CPU/reference scope):
+- Dynamic reverse-mode autograd and F32 cross-entropy training
+- SGD, AdamW, plus experimental blockwise INT8 AdamW moment-state prototype
+- Atomic model/training checkpoints with resumable built-in optimizer/scheduler state
+- TinyMLP and tiny GLR training smoke tests; single-sequence TransformerLite with causal multi-head attention
+- Gradient clipping, accumulation/microbatching, LR schedulers, file-backed streaming-loader prototypes, and a two-process TCP CPU distributed reference
 
-Not implemented yet:
-- Mixed precision execution (f16/bf16 kernels)
-- Distributed training
-- Gradient clipping/accumulation scheduler
-- Dataloader pipeline
-- Large-model sharding/offload
+Not implemented or not production-ready:
+- Mixed-precision Tensor execution (F16/BF16 compute kernels and loss scaling)
+- CUDA Tensor/autograd/training integration; no GPU validation
+- General production tokenizer/data/sampler pipeline or exact automatic RNG/sampler replay
+- Large-model sharding/offload and optimized attention/optimizer kernels
 
 ## 2. Autograd Design
 
@@ -46,6 +43,7 @@ Backward closures capture output/input tensor impls. The engine seeds the root g
 - add/sub/mul (elementwise)
 - add_scalar/mul_scalar
 - matmul (2D)
+- causal multi-head attention (single sequence, custom Q/K/V backward)
 - transpose (2D)
 - relu/sigmoid/tanh/silu/gelu
 - exp/log/neg

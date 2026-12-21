@@ -1,0 +1,68 @@
+#include "test_common.hpp"
+#include "../architecture/arch_compare.hpp"
+#include "../core/ops.hpp"
+
+#include <cmath>
+#include <limits>
+
+using namespace osmium;
+
+OSMIUM_TEST(transformer_lite_count_and_parameter_shapes) {
+    ArchConfig cfg;cfg.vocab_size=12;cfg.dim=8;cfg.hidden_dim=16;cfg.num_layers=2;cfg.seq_len=5;cfg.num_heads=2;
+    TransformerLiteModel model(cfg,77);
+    std::size_t actual=0;
+    for(const auto& p:model.parameters())actual+=p.tensor.numel();
+    CHECK(actual==transformer_lite_parameter_count(cfg));
+    CHECK(model.name()=="TransformerLiteModel");
+    Tensor logits=model.forward_tokens({1,2,3,4,5});
+    CHECK(logits.shape()==Shape({5,12}));
+    bool length_rejected=false;
+    try{(void)model.forward_tokens({1,2,3,4,5,6});}catch(const std::invalid_argument&){length_rejected=true;}
+    CHECK(length_rejected);
+}
+
+OSMIUM_TEST(transformer_lite_attention_is_causal) {
+    ArchConfig cfg;cfg.vocab_size=16;cfg.dim=8;cfg.hidden_dim=16;cfg.num_layers=2;cfg.seq_len=5;cfg.num_heads=2;
+    TransformerLiteModel model(cfg,123);
+    Tensor a=model.forward_tokens({1,2,3,4,5});
+    Tensor b=model.forward_tokens({1,2,3,9,10});
+    for(std::size_t i=0;i<3*cfg.vocab_size;++i)CHECK_NEAR(a.data()[i],b.data()[i],0.0f);
+    bool later_diff=false;
+    for(std::size_t i=3*cfg.vocab_size;i<a.numel();++i)
+        if(std::fabs(a.data()[i]-b.data()[i])>1e-6f)later_diff=true;
+    CHECK(later_diff);
+}
+
+OSMIUM_TEST(transformer_lite_backprop_and_optimizer_step) {
+    ArchConfig cfg;cfg.vocab_size=8;cfg.dim=8;cfg.hidden_dim=12;cfg.num_layers=1;cfg.seq_len=4;cfg.num_heads=2;
+    TransformerLiteModel model(cfg,5);
+    auto params=model.parameters();
+    AdamWOptimizer opt(params,1e-3f);
+    const std::vector<int> tokens={1,2,3,4};
+    Tensor logits=model.forward_tokens(tokens);
+    Tensor loss=ops::cross_entropy_indices(logits,{2,3,4,5});
+    const float before=loss.data()[0];
+    loss.backward();
+    for(const auto& p:params) {
+        CHECK(p.tensor.has_grad());
+        CHECK(std::isfinite(p.tensor.grad().data()[0]));
+    }
+    opt.step();
+    Tensor logits_after=model.forward_tokens(tokens);
+    Tensor loss_after=ops::cross_entropy_indices(logits_after,{2,3,4,5});
+    CHECK(std::isfinite(loss_after.data()[0]));
+    CHECK(std::isfinite(before));
+}
+
+OSMIUM_TEST(transformer_lite_rejects_invalid_config) {
+    ArchConfig cfg;cfg.dim=7;cfg.num_heads=2;
+    bool rejected=false;
+    try{(void)transformer_lite_parameter_count(cfg);}catch(const std::invalid_argument&){rejected=true;}
+    CHECK(rejected);
+    cfg.dim=std::numeric_limits<std::size_t>::max();cfg.num_heads=1;cfg.hidden_dim=2;cfg.vocab_size=2;cfg.num_layers=1;
+    bool overflow=false;
+    try{(void)transformer_lite_parameter_count(cfg);}catch(const std::overflow_error&){overflow=true;}
+    CHECK(overflow);
+}
+
+int main(){return osmium_test::run_all("test_transformer");}

@@ -15,6 +15,7 @@ struct ArchConfig {
     std::size_t hidden_dim = 64;
     std::size_t num_layers = 2;
     std::size_t seq_len = 16;
+    std::size_t num_heads = 4; // used by TransformerLiteModel; must divide dim
 };
 
 // --- RWKV-lite (simplified reference) ---
@@ -104,6 +105,37 @@ private:
     ArchConfig cfg_;
     Tensor embed_, final_norm_, lm_head_;
     std::vector<std::unique_ptr<MambaLiteBlock>> blocks_;
+};
+
+// Small, single-sequence decoder-only Transformer reference (learned positions, causal multi-head attention + SwiGLU).
+std::size_t transformer_lite_parameter_count(const ArchConfig& cfg);
+
+class TransformerLiteBlock : public Module {
+public:
+    TransformerLiteBlock(std::size_t dim,std::size_t hidden_dim,std::size_t heads,
+                         uint64_t seed=0,float eps=1e-5f);
+    Tensor forward(const Tensor& input) override; // (T,D)
+    std::vector<ParamRef> parameters() override;
+    std::string name() const override { return "TransformerLiteBlock"; }
+private:
+    std::size_t dim_,hidden_,heads_;
+    float eps_;
+    Tensor norm1_w_,norm2_w_;
+    Tensor w_q_,w_k_,w_v_,w_o_;
+    Tensor w_up_,w_gate_,w_down_;
+};
+
+class TransformerLiteModel : public Module {
+public:
+    explicit TransformerLiteModel(const ArchConfig& cfg,uint64_t seed=0);
+    Tensor forward_tokens(const std::vector<int>& tokens);
+    Tensor forward(const Tensor&) override { throw std::runtime_error("use forward_tokens"); }
+    std::vector<ParamRef> parameters() override;
+    std::string name() const override { return "TransformerLiteModel"; }
+private:
+    ArchConfig cfg_;
+    Tensor embed_,position_,final_norm_,lm_head_;
+    std::vector<std::unique_ptr<TransformerLiteBlock>> blocks_;
 };
 
 struct ArchMetrics {

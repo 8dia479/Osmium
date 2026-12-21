@@ -15,7 +15,7 @@ Run `bash scripts/gpu_probe.sh` on the future target PC to inventory the GPU/too
 
 Command: `./benchmarks/estimate_glr_model.py`.
 
-For the illustrative configuration vocab=32,000, dim=1,536, hidden=6,144, layers=22, the exact current GLR tensor-shape formula yields **980,783,616 parameters**. F32 weights alone are 3.923 GB decimal; a basic FP32 Adam weight+gradient+two-moment estimate is 15.693 GB before activations. The script does not instantiate or train this model. This GLR architecture is the repository's recurrent reference model, not evidence of a validated Transformer or a 1B training path.
+For the illustrative configuration vocab=32,000, dim=1,536, hidden=6,144, layers=22, the exact current GLR tensor-shape formula yields **980,783,616 parameters**. F32 weights alone are 3.923 GB decimal; a basic FP32 Adam weight+gradient+two-moment estimate is 15.693 GB before activations. The script does not instantiate or train this model. This GLR architecture is the repository's recurrent reference model. A small CPU TransformerLite reference now exists, but neither it nor the GLR estimate is evidence of a validated 1B training path.
 
 ## 1B / 20B-token / six-hour target arithmetic
 
@@ -28,6 +28,14 @@ Command: `./benchmarks/estimate_training.py` (Python 3 standard library only). D
 - BF16 weights + BF16 gradients + FP32 Adam moments: **12 GB decimal**, before activations/workspaces.
 
 These are transparent order-of-magnitude arithmetic estimates, not measured hardware performance, and exclude attention overhead, data movement, optimizer math, framework inefficiency, checkpointing, communication, and activation memory. The 6-hour RTX 3060 goal remains **unverified and not demonstrated**; the optimizer-state lower bounds alone illustrate the need for a designed memory strategy on a 12 GB card.
+
+## CPU architecture comparison including TransformerLite (synthetic/local corpus)
+
+Reproduce with `make -j2 build/bin/bench_arch && ./build/bin/bench_arch`. The benchmark now includes a simple single-sequence decoder-only TransformerLite with learned absolute position embeddings, causal multi-head attention, RMSNorm, and SwiGLU, alongside GLR/RWKV-lite/RetNet-lite/Mamba-lite. It is F32 CPU reference code, not fused or GPU integrated. It trains for 120 steps on 14,080 tokens from a repeated local phrase and validates on the contiguous 3,520-token tail; the split is not an independent corpus or quality benchmark.
+
+One sandbox run with vocab=32, dim=64, hidden=128, layers=2, sequence length=16: TransformerLite 87,360 params, 407.113 ms training (4,716 tokens/s), inference 0.843 ms/sequence, peak tracked tensor bytes 1,032,716, train CE 0.08432, validation CE 0.05236. Same-run GLR: 94,656 params, 498.038 ms, 3,855 tok/s, validation CE 0.03641; RWKV-lite: 78,272 params, 414.986 ms, 4,627 tok/s, validation CE 0.13870; RetNet-lite: 78,272 params, 451.329 ms, 4,254 tok/s, validation CE 0.04160; Mamba-lite: 78,272 params, 449.527 ms, 4,271 tok/s, validation CE 0.03361. Parameter counts differ by block structure. These are smoke metrics on the same tiny repetitive corpus, not a quality/ranking claim; no large-scale Transformer, held-out text, CUDA, or target-scale evidence.
+
+The TransformerLite context sweep (dim=64, hidden=128, two layers) measured per-step time 1.993/3.403/6.486/13.112 ms and peak tracked tensor bytes 861,708/1,032,716/1,374,732/2,058,764 at sequence lengths 8/16/32/64. The model includes learned position embeddings sized to the configured max sequence length. Results are small CPU measurements; the source implementation stores attention probabilities and uses scalar loops, so do not extrapolate to long contexts.
 
 ## Existing CPU training smoke (small, not 1B)
 

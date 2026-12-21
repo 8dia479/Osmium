@@ -19,10 +19,11 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && git diff --check` — passed: **19/19 test binaries, 18,327 checks, zero failures**. Benchmark/example targets built with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
+Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && git diff --check` — passed: **21/21 test binaries, 18,458 checks, zero failures**. Benchmark/example targets built with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
+| test_attention | 3/3 | 48 |
 | test_autograd | 6/6 | 37 |
 | test_checkpoint | 12/12 | 1,330 |
 | test_checkpointing | 3/3 | 42 |
@@ -42,6 +43,7 @@ Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make te
 | test_trainer | 7/7 | 89 |
 | test_training | 5/5 | 1,052 |
 | test_training_utils | 3/3 | 208 |
+| test_transformer | 4/4 | 83 |
 
 Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
 
