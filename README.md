@@ -1,77 +1,53 @@
 # Osmium
 
-Osmium is an independent AI training and runtime project (Phase 1 foundation). It is **not** based on TinyTrain or previous projects.
+Osmium is an experimental AI training runtime. This repository currently provides a **CPU F32 reference training stack**, checkpoint/data utilities, architecture prototypes and a low-level CUDA kernel prototype. It is not yet a CUDA training engine and has no verified large-model or RTX 3060 result.
 
-This repository currently contains a working Phase 1 baseline:
-- Core tensor system (CPU, f32)
-- Dynamic autograd (reverse-mode)
-- CPU backend (reference)
-- Minimal model architecture components (Linear, Embedding, RMSNorm, GLR block)
-- Training loop (SGD/AdamW, cross-entropy, checkpoint save/load)
-- Runtime inference path
-- Tests and an end-to-end tiny training+inference example
+## Current verified status (2026-12-13)
 
-## What Works Now (verified)
+- C++17 CPU build and **21 CPU test binaries** passed in the latest full run; latest test totals are tracked in [`TEST_REPORT.md`](TEST_REPORT.md).
+- CPU F32 Tensor/autograd, SGD/AdamW, experimental CPU AdamW8bit state, streaming character data, model/checkpoint formats v1–v3, and small GLR/TransformerLite references exist.
+- A deterministic fixed-data TransformerLite + activation-recomputation + AdamW split-run test now restores v3 model/optimizer state and matches every parameter/logit exactly on that fixture.
+- A tiny character-level held-out text smoke reduced validation CE from 4.97745 to 3.27792 in 120 CPU updates, but its generated sample remains garbled. This is not a general language-quality result.
+- **CUDA training is not implemented or tested.** Existing CUDA files are low-level prototype kernels only; Tensor storage, autograd, optimizer and training do not dispatch to CUDA. This sandbox has no `nvcc` or NVIDIA GPU.
+- The target—1B parameters trained to a defined quality in about one hour on RTX 3060 12GB—is **not achieved or validated**. The quality threshold and token budget must be specified. If the earlier 20B-token scale is retained, arithmetic alone requires about 5.56M tokens/s and 33.3 PFLOP/s for one hour, before overhead; see [`BENCHMARK.md`](BENCHMARK.md).
 
-- Small MLP trained from scratch on XOR (loss 0.724 -> 0.00096, 400 steps) with correct inference.
-- Checkpoint save/load roundtrip preserves inference results.
-- GLR (Gated Linear Recurrent) block forward/backward works; tiny GLR LM trains on a toy sequence task.
-- 6 test suites / 31 tests / 306 checks pass.
+The checked-in CPU measurements, estimates and limitations are separated in [`BENCHMARK.md`](BENCHMARK.md) and [`BENCHMARKS.md`](BENCHMARKS.md). Never treat estimates as measured VRAM/performance.
 
-See `TEST_REPORT.md` for actual outputs.
+## Build and test (CPU)
 
-## What Is Not Implemented Yet
-
-- Real Vulkan/CUDA/ROCm kernels (Vulkan backend is a skeleton, reported unavailable)
-- f16/bf16/int8 compute paths
-- Real large-model loader (GGUF/safetensors)
-- Distributed/multi-device training
-- Production-grade memory planner / mmap / layer streaming
-- Full parallel-scan GLR training kernel (current GLR is correct but small-scale reference form)
-
-## Quick Start
-
-```bash
+```sh
+make -j2 all
 make test
-./build/bin/osmium_train_tiny
+make -j2 benchmarks
+make -j2 build/bin/train_transformer_streaming
 ```
 
-See `BUILD_GUIDE.md`.
+The small file-backed TransformerLite training/evaluation example accepts a local text corpus and can resume from a v3 checkpoint:
 
-## Repository Layout
-
-```text
-Osmium/
-  core/         # tensor, dtype, shape, device, backend interface, ops/autograd support
-  backend/      # cpu backend + vulkan skeleton
-  memory/       # memory stats/tracking
-  architecture/ # model modules (Linear/Embedding/RMSNorm/GLR/TinyMLP)
-  training/     # optimizer, checkpoint
-  runtime/      # inference runtime
-  tests/        # C++ tests
-  examples/     # end-to-end demos
-  benchmarks/   # (placeholder for Phase 1+)
-  docs/         # phase research docs (Phase 0)
+```sh
+./build/bin/train_transformer_streaming \
+  --corpus ./my_text.txt \
+  --checkpoint /tmp/osmium_transformer.ckpt \
+  --steps 120 --seq-len 32
+./build/bin/train_transformer_streaming \
+  --corpus ./my_text.txt \
+  --checkpoint /tmp/osmium_transformer.ckpt \
+  --steps 40 --seq-len 32 --resume
 ```
 
-## Key Documents
+The example reports contiguous-tail character-level validation CE before/after training, a greedy sample, training-only CPU throughput, peak process RSS and tracked Tensor bytes. It is intended for small CPU integration experiments, not a production LM recipe. Resume rejects a changed corpus/config identity; exact split-run is verified separately by a fixed deterministic unit fixture, not asserted for all external sampling/RNG setups.
 
-- `ARCHITECTURE.md` — architecture candidates and selected GLR design
-- `TRAINING_ENGINE.md` — training/autograd/checkpoint design
-- `RUNTIME_ENGINE.md` — runtime/inference design
-- `BACKEND_DESIGN.md` — backend abstraction and roadmap
-- `MEMORY_DESIGN.md` — memory model and future plan
-- `BUILD_GUIDE.md` — build/test commands
-- `TEST_REPORT.md` — actual test and demo results
-- `ROADMAP.md` — next steps
+## Main documents
 
-## Phase 0 Research
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — current code structure, data flow, CPU and CUDA boundaries.
+- [`TRAINING_ENGINE.md`](TRAINING_ENGINE.md) — training, autograd and checkpoint behavior.
+- [`BENCHMARK.md`](BENCHMARK.md) — this milestone's measured CPU smoke, estimates, constraints and empty GPU evidence boundary.
+- [`BENCHMARKS.md`](BENCHMARKS.md) — historical CPU measurements and formula-based estimates.
+- [`TEST_REPORT.md`](TEST_REPORT.md) — test commands/results and CUDA status.
+- [`ROADMAP.md`](ROADMAP.md) — remaining work, conservative schedule and risk assessment.
+- [`CUDA_BACKEND.md`](CUDA_BACKEND.md) — low-level prototype limitations and expected CUDA-host steps.
+- [`OBSIDIAN.md`](OBSIDIAN.md) — separate quantization research prototype status.
 
-Phase 0 hardware research (Flip6/Adreno 750 vs RTX 3060, Android AI compute, universal backend) is included in:
-- `HARDWARE_OVERVIEW.md`
-- `FLIP6_GPU_ANALYSIS.md`
-- `RTX3060_ANALYSIS.md`
-- `GPU_COMPARISON.md`
-- `ANDROID_AI_COMPUTE.md`
-- `UNIVERSAL_BACKEND_RESEARCH.md`
-- `HARDWARE_RESEARCH_SUMMARY.md`
+## Milestone schedule estimate
+
+From 2026-12-13 to the 2026-12-26/27 weekend there are about 13–14 calendar days. The remaining work to a credible 1B RTX 3060 training result is estimated at **roughly 324–644 engineering hours**, with substantial overlap and hardware iteration; that exceeds a two-week calendar window for one engineer, even at full-time effort. The sandbox lacks the GPU/toolchain needed to complete the blocking GPU work at all. CPU accuracy/split-run checks and a small quality harness have progressed, but the deadline cannot be represented as achievable absent immediate access to a CUDA-capable RTX 3060 host, a pinned CUDA toolchain, a numeric quality target, and agreed training data/token budget.

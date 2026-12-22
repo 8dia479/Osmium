@@ -68,3 +68,46 @@ The current prototype is not the finished algorithm; synthetic run currently und
 ## Active target
 
 RTX 3060 12GB, 1B dense, 20B tokens, within six hours is a **goal only**. Lower-bound arithmetic and memory examples are in `BENCHMARKS.md`; no claim of achievement until measured on that hardware.
+
+## Milestone execution plan and conservative effort estimate
+
+Snapshot: 2026-12-13 UTC; requested deadline is the weekend of 2026-12-26/27, about 13–14 calendar days away. Estimates are engineering effort, excluding procurement/queue time and repeated hardware runs. Several workstreams can overlap but correctness and GPU debugging are serial dependencies.
+
+| Priority | Remaining work to credible evidence | Estimate | Current state |
+|---|---|---:|---|
+| 1. CPU correctness | Audit ops/training/checkpoint transactional behavior, run sanitizers and full suite | 8–16 h | Full CPU suite/build/benchmarks/example passed after the model-specific test: 21/21 binaries, 18,609 checks |
+| 2. Split-run equivalence | Model + optimizer + scheduler/data cursor + required identity; interruption and mismatch tests | 4–12 h | Deterministic fixed-data TransformerLite+AdamW v3 split run now matches exactly; generic caller-owned RNG/data remains a boundary |
+| 3. Language quality | Corpus/license/data controls, proper train/validation/test, baseline/post-training perplexity and repeatable generation | 16–32 h | Tiny project-text character-level CE/generation smoke exists; output is weak and not an independent benchmark |
+| 4. CUDA training path | Device Tensor/storage, dispatch, backward/autograd, optimizer, full-state checkpoint integration and tests | 80–160 h | Not implemented; existing files are low-level CUDA prototypes only |
+| 5. GPU memory/VRAM | Allocator/lifetime/stream handling, mixed precision/loss scaling, peak accounting, OOM tests | 40–80 h | Not implemented or measurable here |
+| 6. Activation recompute/checkpoint optimization | GPU parity, save/recompute policy, actual peak VRAM and time sweeps | 24–48 h | CPU block recomputation exists; GPU behavior unverified |
+| 7. Kernel/fusion optimization | Profile-guided GEMM/attention/optimizer kernels, numerical and sanitizer validation | 64–120 h | Current CUDA reference kernels are untuned; no GPU profile exists |
+| 8. RTX 3060 benchmark | Repeatable quality-matched throughput/VRAM/RAM/utilization/energy runs | 32–64 h | Requires target GPU, CUDA driver/toolkit, Nsight/Compute Sanitizer and realistic corpus |
+| 9. Scale ladder | Stability/resume/quality runs at 10M→100M→300M→500M→1B with measured settings | 40–80 h | No large-model training evidence |
+| Documentation/release | Reproduce results and update reports/rollback artifacts | 16–32 h | This milestone's README, BENCHMARK.md and ARCHITECTURE.md are refreshed |
+
+Estimated total: **324–644 focused engineering hours** (about 41–81 eight-hour days; likely more elapsed time because GPU profiling/debugging depends on a target host). Only roughly 9–10 conventional workdays (72–80 h at 8 h/day) fit between now and that weekend, with 13–14 calendar days total. CPU correctness and some evaluation/docs can fit; an integrated, tuned, quality-validated CUDA 1B engine cannot credibly be promised from the current code state and this environment.
+
+## Target interpretation, feasibility and blockers
+
+The requested “about one hour to target quality” does not define the training token budget, corpus, tokenizer, validation metric or quality threshold. Those must be fixed before a quality-matched performance claim is meaningful. If the previous 20B-token target is retained, the arithmetic-only lower bound is about 5.56M tokens/s and 33.3 PFLOP/s for one hour under 6 FLOPs/parameter/token. This is far beyond a credible single RTX 3060 training target even before runtime inefficiencies; the actual rate must be measured and no RTX result exists here.
+
+The illustrative 1.008B TransformerLite sizing formula estimates 10.109 GB for F32 weights+gradients plus its experimental AdamW8bit moments/scales, with one layer of attention probabilities adding 0.250 GiB under block recomputation. That leaves unverified headroom for other activations/workspaces and does not represent a GPU allocation. Current TransformerLite is single-sequence F32 CPU code; it is not an optimized 1B architecture. 12GB fit cannot be inferred from that formula.
+
+Required external resources before GPU stages:
+- An RTX 3060 12GB system with known board/driver, adequate host RAM and stable storage.
+- A pinned supported CUDA toolkit/compiler and C++ toolchain, plus Nsight Systems/Compute and Compute Sanitizer.
+- A defined training dataset/tokenizer with permitted use, held-out test split, numeric quality target and accepted baseline.
+- Time to run memory/throughput/stability sweeps; one successful allocation is not enough to establish stable training.
+
+## Next actions (in execution order)
+
+1. Finish full CPU suite/build/benchmarks after TransformerLite v3 equivalence and evaluation harness changes; run sanitizers on touched paths.
+2. Strengthen and document held-out text evaluation without overclaiming the tiny character-level smoke; preserve exact split-run fixture and failure cases.
+3. When a GPU host is available, compile and test the existing low-level CUDA prototype first; do not start performance tuning before parity/error handling.
+4. Integrate device Tensor storage/autograd/optimizer in small CPU+CUDA-parity increments, then implement VRAM/stream-safe allocation and checkpoint restoration.
+5. Profile actual target traces; optimize GEMM/attention/fusion/recompute only against correctness, quality and peak-memory gates.
+6. Run the same pinned workload on RTX 3060 and scale model/data gradually. Report achieved scale and quality honestly; if the one-hour target misses, report its measured bottleneck rather than relaxing criteria silently.
+7. Only after stable benchmarking, add a self-optimization harness for bounded candidate selection and rollback. Automatic kernel generation is not a current milestone deliverable.
+
+The RTX 3060 1B one-hour objective remains **unverified, with low likelihood by this deadline** given the current single-CPU environment and required CUDA integration effort. The estimate is not a declaration that work is complete; GPU-dependent stages remain blocked pending hardware/toolchain access.

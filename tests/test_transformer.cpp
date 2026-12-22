@@ -99,6 +99,52 @@ OSMIUM_TEST(transformer_lite_checkpoint_roundtrip_preserves_logits) {
     std::remove(path.c_str());
 }
 
+OSMIUM_TEST(transformer_lite_v3_split_run_restores_model_and_adamw_exactly) {
+    ArchConfig cfg;cfg.vocab_size=8;cfg.dim=8;cfg.hidden_dim=12;cfg.num_layers=2;
+    cfg.seq_len=4;cfg.num_heads=2;cfg.activation_checkpointing=true;
+    const std::vector<std::vector<int>> inputs={{1,2,3,4},{2,4,1,5},{3,1,6,2},{4,5,2,1},{1,6,3,5},{2,3,5,7}};
+    const std::vector<std::vector<int>> targets={{2,3,4,5},{4,1,5,6},{1,6,2,7},{5,2,1,3},{6,3,5,4},{3,5,7,1}};
+    auto train_range=[&](TransformerLiteModel& model,AdamWOptimizer& opt,std::size_t begin,std::size_t end) {
+        for(std::size_t step=begin;step<end;++step) {
+            opt.zero_grad();
+            Tensor loss=ops::cross_entropy_indices(model.forward_tokens(inputs[step]),targets[step]);
+            loss.backward();opt.step();
+        }
+    };
+    TransformerLiteModel full(cfg,712);auto full_params=full.parameters();
+    AdamWOptimizer full_opt(full_params,0.002f,0.87f,0.993f,1e-8f,0.001f);
+    train_range(full,full_opt,0,inputs.size());
+
+    TransformerLiteModel first(cfg,712);auto first_params=first.parameters();
+    AdamWOptimizer first_opt(first_params,0.002f,0.87f,0.993f,1e-8f,0.001f);
+    train_range(first,first_opt,0,3);
+    TrainingResumeState state;state.global_step=3;state.data_cursor=3;
+    state.dataset_identity="transformer-fixture-v1";state.data_ordering="fixed-sequence-order";
+    state.training_config="TransformerLite,activation_checkpointing=1,AdamW,lr=0.002,steps=6";
+    const std::string path="/tmp/osmium_transformer_lite_v3_split.ckpt";
+    CHECK(save_training_checkpoint_v3(path,first_params,first_opt,nullptr,state,0.0f));
+
+    TransformerLiteModel resumed(cfg,9999);auto resumed_params=resumed.parameters();
+    AdamWOptimizer resumed_opt(resumed_params,0.7f);
+    TrainingResumeState restored;CheckpointMeta meta;
+    TrainingResumeRequirements req{state.dataset_identity,state.data_ordering,state.training_config};
+    CHECK(load_training_checkpoint_v3(path,resumed_params,resumed_opt,nullptr,restored,&meta,&req));
+    CHECK(restored.global_step==3);CHECK(restored.data_cursor==3);CHECK(meta.step==3);
+    train_range(resumed,resumed_opt,restored.data_cursor,inputs.size());
+    CHECK(full_opt.save_state()==resumed_opt.save_state());
+    float max_param_diff=0.0f;
+    for(std::size_t p=0;p<full_params.size();++p) {
+        CHECK(full_params[p].name==resumed_params[p].name);
+        for(std::size_t i=0;i<full_params[p].tensor.numel();++i)
+            max_param_diff=std::max(max_param_diff,std::fabs(full_params[p].tensor.data()[i]-resumed_params[p].tensor.data()[i]));
+    }
+    CHECK(max_param_diff==0.0f);
+    Tensor full_logits=full.forward_tokens({1,2,3,4});
+    Tensor resumed_logits=resumed.forward_tokens({1,2,3,4});
+    for(std::size_t i=0;i<full_logits.numel();++i)CHECK_NEAR(full_logits.data()[i],resumed_logits.data()[i],0.0f);
+    std::remove(path.c_str());
+}
+
 OSMIUM_TEST(transformer_lite_rejects_invalid_config) {
     ArchConfig cfg;cfg.dim=7;cfg.num_heads=2;
     bool rejected=false;

@@ -19,7 +19,7 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && git diff --check` — passed: **21/21 test binaries, 18,548 checks, zero failures**. Benchmark/example targets built with no compiler warnings. Python estimator scripts passed `python3 -m py_compile`; shell scripts passed `bash -n`.
+Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && make -j2 build/bin/train_transformer_streaming && python3 -m py_compile benchmarks/estimate_training.py benchmarks/estimate_transformer_memory.py && git diff --check` — passed: **21/21 test binaries, 18,609 checks, zero failures**. Benchmarks and streaming example built; Python estimator syntax checks passed. `make cuda` was attempted separately and failed because `nvcc` is absent, so no CUDA compilation or GPU result is claimed.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
@@ -43,13 +43,19 @@ Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make te
 | test_trainer | 7/7 | 89 |
 | test_training | 5/5 | 1,052 |
 | test_training_utils | 3/3 | 208 |
-| test_transformer | 6/6 | 173 |
+| test_transformer | 7/7 | 234 |
 
-Checkpoint-specific coverage now includes v1 and v2 compatibility paths, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
+TransformerLite v3 split-run coverage uses activation recomputation, fixed sequence order and AdamW: a six-update uninterrupted run is compared to a three-update checkpoint plus fresh-model/optimizer restore and three further updates. The test verifies v3 cursor/global step, exact serialized AdamW state, every final parameter and logits; this deterministic fixture matches exactly. The complete 7-test TransformerLite suite also passed an AddressSanitizer build (`ASAN_OPTIONS=abort_on_error=1:detect_leaks=0`) with no invalid-access report. It does not establish exact replay for arbitrary caller-controlled sampler/RNG/backend state.
+
+Checkpoint-specific coverage also includes v1/v2 compatibility, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
 
 ## TransformerLite streaming-training integration smoke
 
 Built `make -j2 build/bin/train_transformer_streaming`, then ran two separate invocations against the same temporary corpus/checkpoint (`--seq-len 8`, two training steps followed by `--resume` for one step). The first process saved v3 state at step 2 with cursor 16; the second restored step 2/cursor 16 and saved step 3/cursor 24. Both invocations completed forward/backward, AdamW updates, validation, and checkpoint save. A resume attempt using a changed corpus was rejected (exit 3) by the dataset-identity requirement. This demonstrates basic fresh-process pipeline integration and mismatch rejection only; it does not prove uninterrupted-vs-resumed equivalence, universal replay, language quality, or GPU behavior. The synthetic repeated corpus was local and small.
+
+## Small held-out language-model smoke (CPU only)
+
+`train_transformer_streaming` now reports contiguous-tail validation CE before/after training, a greedy continuation from a validation-tail prompt, training-only wall time/tokens/s, peak process RSS and tracked Tensor bytes. Reproduction and exact outputs are in `BENCHMARK.md`. On concatenated local README/engine/roadmap text (16,415 bytes), tiny char-level TransformerLite validation CE changed 4.97745 → 3.27792 over 120 updates/3,840 tokens; generated text remained garbled. This is a local smoke/evaluation harness, not an independent language-quality benchmark or target-quality result.
 
 ## CUDA verification status
 

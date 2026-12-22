@@ -1,127 +1,89 @@
-# Osmium Architecture (Phase 1)
+# Osmium architecture and optimization boundaries
 
-## 1. Goal
+**Status snapshot: 2026-12-13.** This describes code that exists now and distinguishes it from planned GPU training work. The design priority is correctness and measurement before adding performance layers.
 
-Design a model architecture suitable for Osmium's long-term targets:
-- Low memory/bandwidth pressure
-- Good parameter-efficiency
-- Stable training on small hardware
-- Long-context capability
-- Fast inference (especially token generation)
-- Mobile GPU/NPU-friendly deployment path
+## 1. Current execution architecture
 
-This is a research/design decision for Phase 1. No SOTA claim is made.
+### Tensor and autograd (`core/`)
 
-## 2. Constraints From Phase 0
+- `Tensor` currently owns contiguous CPU F32 storage; reverse-mode autograd records operation closures/edges and runs backward in reverse graph order.
+- Core differentiable ops include matrix multiply, elementwise/unary operations, gathers, indexed cross entropy, RMSNorm-related pieces and causal multi-head attention.
+- Causal attention is a single-sequence reference. Its backward saves attention probabilities in Tensor storage, so this part contributes to `MemoryManager` tracking. Other STL temporaries and allocator overhead are not comprehensively tracked.
+- Tensor device/backend interfaces and low-level CUDA source do **not** mean Tensor is device-resident or operators dispatch to CUDA.
 
-- **Flip6 (Adreno 750 / 12 GB shared LPDDR5X / 76.8 GB/s)**: memory-bandwidth and thermals dominate. Quadratic attention and large activation footprints are expensive.
-- **RTX 3060 (12 GB GDDR6 / 360 GB/s)**: much better for training, but still memory-limited.
-- **Mobile runtime reality**: Vulkan/QNN/CPU fallback fragmentation; kernels must be simple and predictable.
+### Models (`architecture/`)
 
-Implication: prefer architectures with **O(T)** sequence scaling, simple kernels, and cache-friendly inference state.
+- `TinyMLP`: correctness/training smoke model.
+- `OsmiumTinyGLRModel`: small single-sequence gated recurrent GLR reference; recurrence is step-unrolled CPU work, not a fused/parallel scan kernel.
+- `TransformerLiteModel`: small decoder-only reference consisting of token and learned-position embeddings, pre-RMSNorm causal multi-head attention, residual paths, SwiGLU feed-forward blocks, final norm and language-model head. It uses F32 CPU tensors, one sequence per forward, no batching and no KV cache.
+- `ArchConfig::activation_checkpointing` optionally recomputes TransformerLite blocks during backward. Loss/gradient parity and one small memory/time comparison exist; GPU VRAM, scaling benefit and optimal checkpoint granularity have not been measured.
+- RWKV-lite, RetNet-lite and Mamba-lite are comparison/reference implementations, not production kernels.
 
-## 3. Candidate Architectures (minimum 3)
+### Training and optimizer (`training/`)
 
-### Candidate A — Transformer (decoder-only, baseline)
+- CPU training composes model forward, indexed cross entropy, backward, gradient clipping/accumulation and optimizer step. `Trainer` provides CPU metrics and optional checkpoint callbacks.
+- AdamW and SGD run on CPU F32. `AdamW8bitOptimizer` is an experimental CPU blockwise quantized moment-state implementation; parameters, gradients and arithmetic remain F32. It is not fused or a validated quality/performance substitute for standard AdamW.
+- Schedulers include constant, cosine and step variants. Mixed-precision Tensor execution, loss scaling and GPU optimizer updates are absent.
 
-**Structure:** token embedding + RoPE + multi-head self-attention + SwiGLU MLP + residuals.
+### Data and checkpointing
 
-| Criterion | Assessment |
-|---|---|
-| Params vs compute | Good, but attention compute grows O(T^2 * D) |
-| Memory usage | KV cache grows linearly with context; attention activations can be heavy during training |
-| Training stability | Very well understood |
-| Long context | Expensive (quadratic); needs FlashAttention/KV tricks |
-| Inference speed | Prefill heavy; decode memory-bandwidth bound via KV cache |
-| Mobile compatibility | Possible, but attention kernels/latency are harder on mobile GPUs |
+- `CharTokenizer` is a simple byte/character tokenizer. `StreamingTextDataLoader` mmaps local text and encodes each batch on demand; this is not a production subword tokenizer or general dataset/sampler layer.
+- Checkpoint v1 stores named model tensors; v2 adds supported optimizer state; v3 adds optimizer/scheduler state plus caller-supplied step, cursor, epoch, data/config identity, RNG blobs, scaler metadata and optional partial gradients.
+- Checkpoint code can enforce dataset/order/config identity before mutating state. Applications remain responsible for serializing the actual sampler/RNG/scaler/device state and restoring data at the saved cursor. A deterministic TransformerLite fixture now tests exact v3 split-run restoration, including all parameters, AdamW serialized state and logits; arbitrary replay is not implied.
 
-**Verdict:** strong baseline, but not the best fit for Osmium's mobile/efficiency-first goal.
+## 2. Training data flow
 
-### Candidate B — Mamba/Selective SSM-style
+For the current CPU TransformerLite example:
 
-**Structure:** selective state-space blocks with data-dependent parameters and scan-based recurrence.
+1. Read a local corpus path and construct a byte-level character vocabulary.
+2. Split by byte offset into a 90% training range and a contiguous 10% validation tail.
+3. mmap and stream one fixed-length sequence at a time.
+4. Run model forward → token cross entropy → autograd backward → AdamW update.
+5. Optionally recompute each TransformerLite block during backward.
+6. Validate held-out CE, save a v3 checkpoint, and emit a greedy continuation sample.
 
-| Criterion | Assessment |
-|---|---|
-| Params vs compute | Strong; linear-time sequence mixing |
-| Memory usage | Small inference state (no KV cache) |
-| Training stability | Good in published designs, but implementation details matter |
-| Long context | Very good (linear scaling) |
-| Inference speed | Fast constant-state decode |
-| Mobile compatibility | Kernel complexity (selective scan) is non-trivial on Vulkan/mobile |
+The included tiny corpus/results are an integration/quality smoke test only. This split does not constitute broad, decontaminated language-model evaluation.
 
-**Verdict:** promising, but scan kernel implementation is too risky/complex for Phase 1 CPU/Vulkan-first foundation.
+## 3. CUDA boundary
 
-### Candidate C — RWKV/RetNet-style Linear Recurrent (Gated Linear Recurrence)
+`backend/cuda/` contains optional low-level F32 kernels/wrappers and probe/test/benchmark source. It includes simple reference matmul/attention among other operations. The missing integration layers are material:
 
-**Structure:** linear attention/recurrence with gated decay, channel mixing (SwiGLU), no softmax attention.
+- Device-aware Tensor allocation, RAII ownership, host/device transfer and asynchronous lifetime tracking.
+- Operator dispatch for forward and backward, with CPU/CUDA parity and finite-difference checks.
+- CUDA autograd execution or a device-aware graph/tape, plus GPU optimizer/gradient clipping/accumulation.
+- Mixed precision and loss scaling; safe memory planning and OOM/error recovery.
+- Tiled high-throughput GEMM, optimized attention, fused optimizer/update kernels and profiler-guided launch/stream tuning.
+- End-to-end GPU training/checkpoint/resume and GPU memory/throughput/quality measurement.
 
-| Criterion | Assessment |
-|---|---|
-| Params vs compute | Good; O(T * D^2) projections but O(T * D) recurrent state update |
-| Memory usage | Constant inference state per layer (no KV cache) |
-| Training stability | Generally stable for small models; needs decay/gate init care |
-| Long context | Better than Transformer for memory (linear) |
-| Inference speed | O(1) per token state update (good for mobile/edge) |
-| Mobile compatibility | Simple ops (matmul/elementwise/sigmoid) map well to CPU/Vulkan |
+There is no CUDA test result in the present environment: `nvcc`, NVIDIA devices and `nvidia-smi` are absent. See `CUDA_BACKEND.md`.
 
-**Verdict:** best balance of simplicity, mobile-friendliness, and long-context potential for Osmium Phase 1.
+## 4. Memory accounting
 
-### Candidate D — Hybrid Local-Conv + Gated FFN (honorable mention)
+`MemoryManager` reports tracked Tensor storage; it is not an authoritative process-RSS or VRAM allocator. The formula-only TransformerLite estimator identifies selected model/gradient/optimizer/attention terms but excludes other activations, CUDA workspaces, allocator fragmentation, runtime allocations and data buffers. A future GPU memory manager must own device allocations, expose peak/live/free counters, use stream-aware deferred frees/events, and fail safely on OOM. Activation recomputation must be measured against peak VRAM and step time on the actual target card.
 
-Simple and mobile-friendly, but weaker long-range modeling without a recurrent/attention global path. Useful later as a component.
+## 5. Self-optimization foundations (not implemented as an optimizer)
 
-## 4. Selected Architecture: Osmium GLR (Gated Linear Recurrent)
+Existing useful building blocks are deterministic small benchmarks, CPU `Trainer` phase timings, benchmark outputs and explicit configuration structs. No code currently auto-profiles a target GPU, searches settings, generates kernels, decides whether an optimization is valid, or rolls back regressions.
 
-Osmium Phase 1 selects a **simplified GLR block** (RWKV/RetNet-inspired linear recurrent family, not a Transformer clone).
+A safe future loop should be evidence-first:
 
-### 4.1 Block structure
+1. Capture workload/config/hardware/compiler fingerprint and a correctness baseline.
+2. Profile the real training step and attribute time/memory by operation.
+3. Generate bounded candidate configs/kernels from a reviewed template set.
+4. Gate every candidate on deterministic correctness/numerical tolerance and memory safety.
+5. Benchmark repeated warm runs against the same baseline and quality criterion.
+6. Keep changes only with statistically meaningful improvement; retain source/config/artifacts for rollback.
 
-For input sequence `x_t ∈ R^D`:
+Kernel code generation should wait until reliable CUDA correctness tests and hardware profiling exist.
 
-1. **Pre-norm** (RMSNorm)
-2. **Gated linear recurrence mixer**
-   - `r_t = x_t W_r`
-   - `k_t = x_t W_k`
-   - `v_t = x_t W_v`
-   - `g_t = σ(x_t W_g)` (gate)
-   - `a = σ(decay)` (learnable per-channel decay)
-   - `s_t = a ⊙ s_{t-1} + k_t ⊙ v_t` (diagonal recurrent state)
-   - `y_t = g_t ⊙ (r_t ⊙ tanh(s_t))`
-   - output projection `o_t = y_t W_o`
-3. **Residual add**
-4. **Pre-norm + SwiGLU FFN**
-   - `ffn(x)= ( (xW_up ⊙ SiLU(xW_gate)) W_down )`
-5. **Residual add**
+## 6. Build, test and reference commands
 
-### 4.2 Why this choice
+```sh
+make -j2 all
+make test
+make -j2 benchmarks
+make -j2 build/bin/train_transformer_streaming
+./build/bin/train_transformer_streaming --corpus ./text.txt --steps 120 --seq-len 32
+```
 
-- **No quadratic attention matrix**: removes `T x T` attention score storage.
-- **Constant inference state**: per layer state is `D` (or `D*H` for richer variants), not `T * D`.
-- **Simple ops**: matmul, elementwise mul/add, sigmoid/tanh/silu — easy to port to CPU/Vulkan.
-- **Trainable with ordinary autograd**: Phase 1 uses explicit step-unrolled recurrence (correct reference).
-- **Mobile-friendly**: predictable memory and low kernel diversity.
-
-### 4.3 Known limitations (honest)
-
-- Current implementation is a **small reference form**, not an optimized parallel-scan kernel.
-- Diagonal recurrence is simpler than full SSM/selective scan; quality may be lower than mature architectures.
-- No RoPE/attention hybrid yet.
-- No long-context benchmark performed in Phase 1.
-
-## 5. Implemented Model Components (Phase 1)
-
-- `Linear` (dense layer)
-- `Embedding` (row gather)
-- `RMSNorm`
-- `GLRBlock` (selected architecture)
-- `OsmiumTinyGLRModel` (embedding + GLR blocks + LM head)
-- `TinyMLP` (smoke-test/training correctness baseline)
-
-## 6. Architecture Roadmap
-
-1. Add parallel associative-scan training form for GLR.
-2. Add hybrid local-conv + GLR block.
-3. Add quantization-friendly kernels (int8/int4 weights).
-4. Add KV-free long-context evaluation harness.
-5. Compare GLR vs Transformer baseline on same parameter budget (desktop first).
+The latest measured CPU run and limitations are in [`BENCHMARK.md`](BENCHMARK.md). CUDA setup and status are in [`CUDA_BACKEND.md`](CUDA_BACKEND.md).

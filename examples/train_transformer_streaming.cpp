@@ -3,15 +3,24 @@
 #include "../training/checkpoint.hpp"
 #include "../training/optimizer.hpp"
 #include "../data/tokenizer.hpp"
+#include "../memory/allocator.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
+#include <sys/resource.h>
 
 using namespace osmium;
+
+static long peak_rss_kb() {
+    struct rusage usage{};
+    return getrusage(RUSAGE_SELF,&usage)==0?usage.ru_maxrss:-1;
+}
 
 static std::string read_text(const std::string& path) {
     std::ifstream in(path,std::ios::binary);
@@ -33,6 +42,21 @@ static std::string default_corpus() {
         "this local text is a pipeline smoke test only.\n"};
     for(int i=0;i<300;++i)out+=lines[i%5];
     return out;
+}
+template<class Model>
+static std::string greedy_continuation(Model& model,const CharTokenizer& tokenizer,std::vector<int> context,std::size_t max_context,std::size_t new_tokens) {
+    std::string generated=tokenizer.decode(context);
+    for(std::size_t step=0;step<new_tokens;++step) {
+        if(context.size()>max_context)context.erase(context.begin(),context.end()-static_cast<std::ptrdiff_t>(max_context));
+        Tensor logits;
+        { NoGradGuard no_grad; logits=model.forward_tokens(context); }
+        const std::size_t t=logits.shape()[0],v=logits.shape()[1],row=(t-1)*v;
+        std::size_t best=0;
+        for(std::size_t i=1;i<v;++i)if(logits.data()[row+i]>logits.data()[row+best])best=i;
+        const int next=static_cast<int>(best);
+        context.push_back(next);generated+=tokenizer.decode({next});
+    }
+    return generated;
 }
 template<class Model>
 static float validation_loss(Model& model,StreamingTextDataLoader& loader) {
@@ -77,6 +101,7 @@ int main(int argc,char** argv) {
 
     ArchConfig cfg;cfg.vocab_size=tokenizer.vocab_size();cfg.dim=64;cfg.hidden_dim=128;
     cfg.num_layers=2;cfg.seq_len=seq_len;cfg.num_heads=4;cfg.activation_checkpointing=true;
+    MemoryManager::instance().reset_stats();
     TransformerLiteModel model(cfg,42);
     auto params=model.parameters();AdamWOptimizer optimizer(params,0.002f);
     TrainingResumeState state;
@@ -98,6 +123,12 @@ int main(int argc,char** argv) {
     std::cout<<"TransformerLite streaming CPU run: vocab="<<cfg.vocab_size<<" params="<<transformer_lite_parameter_count(cfg)
              <<" seq_len="<<seq_len<<" layers="<<cfg.num_layers<<" heads="<<cfg.num_heads
              <<" activation_checkpointing=on train_tokens="<<train_loader.total_tokens()<<" val_tokens="<<val_loader.total_tokens()<<"\n";
+    const float baseline_val=validation_loss(model,val_loader);
+    const std::size_t prompt_chars=std::min<std::size_t>(seq_len,text.size()-split);
+    std::vector<int> sample_prompt=tokenizer.encode(text.substr(split,prompt_chars));
+    std::cout<<"baseline_val_ce="<<baseline_val<<"\n"
+             <<"generation_before=\""<<greedy_continuation(model,tokenizer,sample_prompt,seq_len,48)<<"\"\n";
+    const auto train_start=std::chrono::steady_clock::now();
     float train_loss=0.0f;
     for(std::size_t local=0;local<steps;++local) {
         if(!train_loader.has_next()){train_loader.reset();++state.epoch;}
@@ -118,8 +149,19 @@ int main(int argc,char** argv) {
             }
         }
     }
-    std::cout<<"saved_checkpoint="<<checkpoint_path<<" final_step="<<state.global_step
+    const double train_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-train_start).count();
+    const float final_val=validation_loss(model,val_loader);
+    const std::size_t tokens_seen=steps*seq_len;
+    std::cout<<"baseline_val_ce="<<baseline_val<<" final_val_ce="<<final_val
+             <<" train_wall_seconds="<<train_seconds
+             <<" train_tokens_seen="<<tokens_seen
+             <<" train_tokens_per_second="<<(train_seconds>0?tokens_seen/train_seconds:0.0)
+             <<" peak_rss_kb="<<peak_rss_kb()
+             <<" peak_tracked_tensor_bytes="<<MemoryManager::instance().stats().peak_bytes<<"\n"
+             <<"generation_after=\""<<greedy_continuation(model,tokenizer,sample_prompt,seq_len,48)<<"\"\n"
+             <<"saved_checkpoint="<<checkpoint_path<<" final_step="<<state.global_step
              <<" last_train_ce="<<train_loss<<"\n"
-             <<"NOTE: repeated local corpus is a training/resume integration smoke, not language-quality or GPU evidence.\n";
+             <<"NOTE: held-out CE uses a contiguous tail from the supplied file and does not establish general language quality; generation is a qualitative sample only.\n"
+             <<"NOTE: repeated local corpus smoke is not GPU or target-scale evidence.\n";
     return 0;
 }
