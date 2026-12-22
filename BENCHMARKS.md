@@ -39,7 +39,7 @@ Latest sandbox run with vocab=32, dim=64, hidden=128, layers=2, sequence length=
 
 The TransformerLite context sweep (dim=64, hidden=128, two layers) measured per-step time 2.419/3.387/6.482/13.070 ms and peak tracked tensor bytes 863,756/1,040,908/1,407,500/2,189,836 at sequence lengths 8/16/32/64. The model includes learned position embeddings sized to the configured max sequence length. Results are small CPU measurements; the source implementation stores attention probabilities and uses scalar loops, so do not extrapolate to long contexts.
 
-The same benchmark compares six training steps with block checkpointing off/on at vocab=256, dim=64, hidden=128, 3 layers, seq=64. Mean step time was 22.862/34.646 ms and tracked peak tensor storage was 3,509,772/2,264,588 B, a 35.5% reduction in this small CPU case with 51.5% higher step time in this run. Final loss was 3.52469 in both modes; timing noise is substantial. This is a tracked-tensor measurement, not GPU VRAM or full process RSS; tests verify gradient parity, but memory scaling and production utility remain unvalidated.
+The same benchmark compares six training steps with block checkpointing off/on at vocab=256, dim=64, hidden=128, 3 layers, seq=64. Latest rerun mean step time was 23.734/29.714 ms and tracked peak tensor storage was 3,509,772/2,264,588 B, a 35.5% reduction in this small CPU case with 25.2% higher step time in this run. Final loss was 3.52469 in both modes; timing noise is substantial. This is a tracked-tensor measurement, not GPU VRAM or full process RSS; tests verify gradient parity, but memory scaling and production utility remain unvalidated.
 
 ## Existing CPU training smoke (small, not 1B)
 

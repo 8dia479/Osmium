@@ -1,6 +1,7 @@
 #include "test_common.hpp"
 #include "../core/tensor.hpp"
 #include "../core/ops.hpp"
+#include "../memory/allocator.hpp"
 
 using namespace osmium;
 
@@ -50,6 +51,46 @@ OSMIUM_TEST(tensor_contiguous_strides) {
     CHECK(t.strides()[0] == 12);
     CHECK(t.strides()[1] == 4);
     CHECK(t.strides()[2] == 1);
+}
+
+OSMIUM_TEST(memory_stats_reset_preserves_live_baseline_and_zero_size) {
+    auto& manager=MemoryManager::instance();
+    manager.reset_stats();
+    const MemoryStats initial=manager.stats();
+    {
+        Tensor before_reset=Tensor::zeros({4});
+        MemoryStats after_alloc=manager.stats();
+        CHECK(after_alloc.live_bytes==initial.live_bytes+4*sizeof(float));
+        CHECK(after_alloc.live_allocations==initial.live_allocations+1);
+        manager.reset_stats();
+        MemoryStats reset=manager.stats();
+        CHECK(reset.bytes_allocated==0);
+        CHECK(reset.bytes_freed==0);
+        CHECK(reset.live_bytes==initial.live_bytes+4*sizeof(float));
+        CHECK(reset.peak_bytes==reset.live_bytes);
+        CHECK(reset.live_allocations==initial.live_allocations+1);
+        {
+            Tensor after_reset=Tensor::zeros({8});
+            MemoryStats grown=manager.stats();
+            CHECK(grown.bytes_allocated==8*sizeof(float));
+            CHECK(grown.live_bytes==initial.live_bytes+12*sizeof(float));
+            CHECK(grown.peak_bytes==grown.live_bytes);
+        }
+        MemoryStats after_free=manager.stats();
+        CHECK(after_free.bytes_freed==8*sizeof(float));
+        CHECK(after_free.live_bytes==initial.live_bytes+4*sizeof(float));
+        {
+            Tensor empty=Tensor::zeros({0});
+            MemoryStats zero=manager.stats();
+            CHECK(zero.live_bytes==after_free.live_bytes);
+            CHECK(zero.live_allocations==after_free.live_allocations);
+        }
+        CHECK(manager.stats().live_bytes==after_free.live_bytes);
+    }
+    CHECK(manager.stats().live_bytes==initial.live_bytes);
+    CHECK(manager.stats().live_allocations==initial.live_allocations);
+    CHECK(manager.stats().bytes_freed==12*sizeof(float));
+    manager.reset_stats();
 }
 
 int main() {

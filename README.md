@@ -4,7 +4,7 @@ Osmium is an experimental AI training runtime. This repository currently provide
 
 ## Current verified status (2026-12-13)
 
-- C++17 CPU build and **21 CPU test binaries** passed in the latest full run; latest test totals are tracked in [`TEST_REPORT.md`](TEST_REPORT.md).
+- C++17 CPU build and **22 CPU test binaries** passed in the latest full run; latest test totals are tracked in [`TEST_REPORT.md`](TEST_REPORT.md).
 - CPU F32 Tensor/autograd, SGD/AdamW, experimental CPU AdamW8bit state, streaming character data, model/checkpoint formats v1–v3, and small GLR/TransformerLite references exist.
 - A deterministic fixed-data TransformerLite + activation-recomputation + AdamW split-run test now restores v3 model/optimizer state and matches every parameter/logit exactly on that fixture.
 - A tiny character-level held-out text smoke reduced validation CE from 4.97745 to 3.27792 in 120 CPU updates, but its generated sample remains garbled. This is not a general language-quality result.
@@ -20,6 +20,10 @@ make -j2 all
 make test
 make -j2 benchmarks
 make -j2 build/bin/train_transformer_streaming
+# On a CUDA-toolkit host: compile/probe/test/benchmark the low-level CUDA prototype
+make cuda-validate
+# Once a GPU training executable exists, collect utilization/VRAM samples:
+scripts/gpu_run_capture.sh build/gpu-run ./build/bin/your_gpu_training_binary --config ...
 ```
 
 The small file-backed TransformerLite training/evaluation example accepts a local text corpus and can resume from a v3 checkpoint:
@@ -35,7 +39,7 @@ The small file-backed TransformerLite training/evaluation example accepts a loca
   --steps 40 --seq-len 32 --resume
 ```
 
-The example reports contiguous-tail character-level validation CE before/after training, a greedy sample, training-only CPU throughput, peak process RSS and tracked Tensor bytes. It is intended for small CPU integration experiments, not a production LM recipe. Resume rejects a changed corpus/config identity; exact split-run is verified separately by a fixed deterministic unit fixture, not asserted for all external sampling/RNG setups.
+The example reports contiguous-tail character-level validation CE before/after training, a greedy sample, update-only and end-to-end loop CPU throughput (the latter includes periodic validation/checkpoint I/O), peak process RSS and tracked Tensor bytes. It is intended for small CPU integration experiments, not a production LM recipe. Resume rejects a changed corpus/config identity; exact split-run is verified separately by a fixed deterministic unit fixture, not asserted for all external sampling/RNG setups.
 
 ## Main documents
 

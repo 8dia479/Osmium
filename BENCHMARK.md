@@ -10,7 +10,7 @@
 
 ## CPU correctness and checkpoint evidence
 
-Reproduce the repository suite with `make -j2 all && make test`. Latest full CPU run after the TransformerLite v3 test and evaluation-harness changes: **21/21 binaries passed, 18,609 checks**. The targeted TransformerLite suite is 7/7 tests, 234 checks.
+Reproduce the repository suite with `make -j2 all && make test`. Latest full CPU run after the TransformerLite v3 test and evaluation-harness changes: **22/22 binaries passed, 18,641 checks**. The targeted TransformerLite suite is 7/7 tests, 234 checks.
 
 The new `transformer_lite_v3_split_run_restores_model_and_adamw_exactly` test uses a fixed six-example token sequence, two-layer CPU TransformerLite with activation recomputation, AdamW, and v3 checkpoint save/load after update 3. It checks restored cursor/global step, full serialized optimizer state, every final parameter, and final logits. **All matched exactly (maximum parameter difference 0.0) for this deterministic fixture.** It does not establish exact replay for randomized sampling, external data sources, CUDA/scaler state or arbitrary application state.
 
@@ -36,9 +36,12 @@ This makes a contiguous 90/10 byte split, character tokenizer, 95,296-parameter 
 | Baseline contiguous-tail validation CE | 4.97745 |
 | Final contiguous-tail validation CE | 3.27792 |
 | Training updates / tokens | 120 / 3,840 |
-| Training-only wall time | 2.59857 s |
-| Training throughput | 1,477.73 tokens/s |
-| Process peak RSS | 20,624 KiB |
+| Loop wall time (includes 12 validation passes and periodic checkpoint I/O) | 1.87035 s |
+| Update-only time (excludes validation/checkpoint and batch loading) | 1.04563 s |
+| Loop throughput (includes periodic validation/checkpoint) | 2,053.09 tokens/s |
+| Update-only throughput | 3,672.42 tokens/s |
+| Mean forward / backward / optimizer time per update | 1.89250 / 6.13403 / 0.67417 ms |
+| Process peak RSS | 22,576 KiB |
 | Tracked Tensor peak | 1,177,612 B |
 
 Greedy sample before training: `s existing INT4 in total in-memo55iX5555555X555555>+XF5555}4&+w4+444444444444444`
@@ -52,8 +55,12 @@ The sample becomes more text-like but remains visibly garbled. This is repositor
 The existing `BENCHMARKS.md` records prior CPU-only results: tiny GLR/TransformerLite architecture comparison, context sweep, checkpointing memory/time comparison, AdamW8bit optimizer-state/timing prototype, quantization, and the formula-only 1B memory estimator. Key constraints:
 
 - TransformerLite is single-sequence, F32 CPU reference code; current model lacks batching, KV cache, optimized attention and CUDA dispatch.
-- Activation recomputation reduced *tracked Tensor* peak by 35.5% in one tiny CPU benchmark (3,509,772 to 2,264,588 B); step time was 51.5% higher in that noisy run. This is not GPU VRAM evidence.
+- Latest repeated `bench_arch` run: activation recomputation reduced *tracked Tensor* peak by 35.5% (3,509,772 to 2,264,588 B); six-step mean time was 23.734 ms without vs. 29.714 ms with recomputation (+25.2% in this noisy CPU run). This is not GPU VRAM evidence.
 - AdamW8bit moment storage is a CPU prototype; it does not reduce parameter/gradient storage and ran about 2.13x slower than FP32 AdamW in one scalar CPU benchmark.
+
+## CUDA attention CPU oracle
+
+Added a header-only CPU reference for the low-level CUDA module's *noncausal* scaled attention layout `[B,H,S,D]`; the existing `ops::causal_multihead_attention` is intentionally not substituted because its mask semantics differ. The shared oracle is now included by the future CUDA parity test and is independently compiled/tested on CPU for head/batch layout, stable softmax, noncausal semantics, invalid input and dimension overflow. Targeted `test_cuda_reference` passed 3/3, 14 checks. This validates the oracle only, not CUDA code.
 
 ## One-hour feasibility arithmetic (not a device benchmark)
 

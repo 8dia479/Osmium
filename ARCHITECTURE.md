@@ -8,7 +8,8 @@
 
 - `Tensor` currently owns contiguous CPU F32 storage; reverse-mode autograd records operation closures/edges and runs backward in reverse graph order.
 - Core differentiable ops include matrix multiply, elementwise/unary operations, gathers, indexed cross entropy, RMSNorm-related pieces and causal multi-head attention.
-- Causal attention is a single-sequence reference. Its backward saves attention probabilities in Tensor storage, so this part contributes to `MemoryManager` tracking. Other STL temporaries and allocator overhead are not comprehensively tracked.
+- Causal attention is a single-sequence reference. Its backward saves attention probabilities in Tensor storage, so this part contributes to `MemoryManager` tracking.
+- `backend/cuda/cuda_reference.hpp` provides a CPU-only reference for the CUDA prototype's noncausal `[B,H,S,D]` attention semantics; a separate CPU test validates that oracle. It is not a CUDA implementation. Other STL temporaries and allocator overhead are not comprehensively tracked.
 - Tensor device/backend interfaces and low-level CUDA source do **not** mean Tensor is device-resident or operators dispatch to CUDA.
 
 ### Models (`architecture/`)
@@ -59,9 +60,22 @@ There is no CUDA test result in the present environment: `nvcc`, NVIDIA devices 
 
 ## 4. Memory accounting
 
-`MemoryManager` reports tracked Tensor storage; it is not an authoritative process-RSS or VRAM allocator. The formula-only TransformerLite estimator identifies selected model/gradient/optimizer/attention terms but excludes other activations, CUDA workspaces, allocator fragmentation, runtime allocations and data buffers. A future GPU memory manager must own device allocations, expose peak/live/free counters, use stream-aware deferred frees/events, and fail safely on OOM. Activation recomputation must be measured against peak VRAM and step time on the actual target card.
+`MemoryManager` reports tracked Tensor storage; it is not an authoritative process-RSS or VRAM allocator. Its live-byte counter now survives a statistics reset (the current live set becomes the new peak baseline), avoiding unsigned underflow when old Tensor storage is freed after reset; zero-element tensors do not count as live allocations. A CPU unit test covers reset-with-live-storage and zero-size cases. The formula-only TransformerLite estimator identifies selected model/gradient/optimizer/attention terms but excludes other activations, CUDA workspaces, allocator fragmentation, runtime allocations and data buffers. A future GPU memory manager must own device allocations, expose peak/live/free counters, use stream-aware deferred frees/events, and fail safely on OOM. Activation recomputation must be measured against peak VRAM and step time on the actual target card.
 
-## 5. Self-optimization foundations (not implemented as an optimizer)
+## 5. Mixed-precision integration design (planned, not implemented)
+
+The current packed F16/BF16 utilities only convert file payloads/host representations; Tensor compute and training remain F32. The safe integration sequence is:
+
+1. Separate storage dtype from accumulation dtype and device placement in `Storage`; preserve `Tensor::data()` only for CPU F32 or make unsupported host dereference fail loudly. Current CPU F32 callers must remain source-compatible during the transition.
+2. Add typed host/device storage ownership through RAII; dispatch each op by device and storage dtype rather than casting device pointers through the current F32 API.
+3. Keep reductions, attention score/softmax accumulation, gradient accumulation and numerically sensitive optimizer calculations in F32 initially. Add BF16/F16 forward/backward parity tests against CPU F32 on bounded inputs before enabling training.
+4. Add an explicit precision policy (`F32`, `BF16`, `FP16`) and scaler state to the training config/checkpoint. Dynamic loss scaling is required for FP16; BF16 behavior must be tested rather than assumed. Detect nonfinite values and ensure a skipped update also does not advance scheduler/data/optimizer state inconsistently.
+5. Only then select parameter/master-weight and optimizer-state representations. F32 master weights are the conservative numerical baseline but costly; BF16 direct updates or 8-bit moments are separate accuracy/performance experiments, not defaults.
+6. Checkpoint precision policy, actual optimizer/scaler state and dtype metadata; prove split-run equivalence for each supported policy on CPU/reference tests, then GPU parity and stability tests.
+
+The existing Safetensors low-precision file conversion and software F16/BF16 conversion are reusable boundaries, not evidence of this compute path. No Tensor F16/BF16 operation or mixed-precision training is currently implemented.
+
+## 6. Self-optimization foundations (not implemented as an optimizer)
 
 Existing useful building blocks are deterministic small benchmarks, CPU `Trainer` phase timings, benchmark outputs and explicit configuration structs. No code currently auto-profiles a target GPU, searches settings, generates kernels, decides whether an optimization is valid, or rolls back regressions.
 
@@ -76,7 +90,7 @@ A safe future loop should be evidence-first:
 
 Kernel code generation should wait until reliable CUDA correctness tests and hardware profiling exist.
 
-## 6. Build, test and reference commands
+## 7. Build, test and reference commands
 
 ```sh
 make -j2 all

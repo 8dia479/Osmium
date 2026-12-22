@@ -128,16 +128,24 @@ int main(int argc,char** argv) {
     std::vector<int> sample_prompt=tokenizer.encode(text.substr(split,prompt_chars));
     std::cout<<"baseline_val_ce="<<baseline_val<<"\n"
              <<"generation_before=\""<<greedy_continuation(model,tokenizer,sample_prompt,seq_len,48)<<"\"\n";
-    const auto train_start=std::chrono::steady_clock::now();
+    const auto loop_start=std::chrono::steady_clock::now();
+    double update_ms=0.0,forward_ms=0.0,backward_ms=0.0,optimizer_ms=0.0;
     float train_loss=0.0f;
     for(std::size_t local=0;local<steps;++local) {
         if(!train_loader.has_next()){train_loader.reset();++state.epoch;}
         TextBatch batch=train_loader.next();
         std::vector<int> input(batch.input.begin(),batch.input.begin()+batch.seq_len);
         std::vector<int> target(batch.target.begin(),batch.target.begin()+batch.seq_len);
+        const auto update_start=std::chrono::steady_clock::now();
         optimizer.zero_grad();
+        auto phase_start=std::chrono::steady_clock::now();
         Tensor loss=ops::cross_entropy_indices(model.forward_tokens(input),target);
-        train_loss=loss.data()[0];loss.backward();optimizer.step();
+        forward_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-phase_start).count();
+        train_loss=loss.data()[0];phase_start=std::chrono::steady_clock::now();loss.backward();
+        backward_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-phase_start).count();
+        phase_start=std::chrono::steady_clock::now();optimizer.step();
+        optimizer_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-phase_start).count();
+        update_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-update_start).count();
         state.global_step=start_step+local+1;
         state.data_cursor=train_loader.tell();
         if(state.global_step%10==0||local+1==steps) {
@@ -149,13 +157,18 @@ int main(int argc,char** argv) {
             }
         }
     }
-    const double train_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-train_start).count();
+    const double loop_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-loop_start).count();
     const float final_val=validation_loss(model,val_loader);
     const std::size_t tokens_seen=steps*seq_len;
     std::cout<<"baseline_val_ce="<<baseline_val<<" final_val_ce="<<final_val
-             <<" train_wall_seconds="<<train_seconds
+             <<" loop_wall_seconds_including_periodic_eval_checkpoint="<<loop_seconds
+             <<" update_seconds_excluding_eval_checkpoint="<<update_ms/1000.0
              <<" train_tokens_seen="<<tokens_seen
-             <<" train_tokens_per_second="<<(train_seconds>0?tokens_seen/train_seconds:0.0)
+             <<" loop_tokens_per_second_including_periodic_eval_checkpoint="<<(loop_seconds>0?tokens_seen/loop_seconds:0.0)
+             <<" update_tokens_per_second="<<(update_ms>0?tokens_seen*1000.0/update_ms:0.0)
+             <<" avg_forward_ms="<<forward_ms/steps
+             <<" avg_backward_ms="<<backward_ms/steps
+             <<" avg_optimizer_ms="<<optimizer_ms/steps
              <<" peak_rss_kb="<<peak_rss_kb()
              <<" peak_tracked_tensor_bytes="<<MemoryManager::instance().stats().peak_bytes<<"\n"
              <<"generation_after=\""<<greedy_continuation(model,tokenizer,sample_prompt,seq_len,48)<<"\"\n"

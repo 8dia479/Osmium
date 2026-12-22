@@ -4,10 +4,11 @@ Status is grounded in code/tests on branch `arena/d133ffb1-osmium`; CPU validati
 
 ## Phase 1 — Existing engine stability (partially complete; CPU baseline)
 
-- [x] C++17 build and 21 current CPU test suites pass (`make test`, including Safetensors F16/BF16, causal attention, TransformerLite, and experimental AdamW8bit coverage).
+- [x] C++17 build and 22 current CPU test suites pass (`make test`, including Safetensors F16/BF16, causal attention, TransformerLite, and experimental AdamW8bit coverage).
 - [x] CPU F32 tensor/autograd, ops, basic SGD/AdamW, model/checkpoint, data streaming, gradient accumulation, activation checkpoint prototype, 2-process TCP distributed reference.
 - [x] Safetensors F32 support plus explicit F16/BF16 export and import-to-F32 (including mmap reader); minimal GGUF v3 F32 reader/writer, with explicit limits.
 - [x] Tensor shape multiplication/contiguous-stride overflow checks; malformed checkpoint bounds and transactional load hardening, covered by CPU tests.
+- [x] CPU Tensor memory tracker live-byte accounting survives stats reset with outstanding tensors; zero-size storage does not leak live-allocation counts. This is not CUDA VRAM management.
 - [x] Version-2 checkpoints serialize SGD momentum and AdamW moments/hyperparameters; split-run tests match uninterrupted parameter updates.
 - [x] Checkpoint v3 stores optimizer/config, built-in scheduler state, global step, epoch/data cursor/order, dataset identity, training-config blob, opaque CPU/GPU RNG blobs, accumulation progress/optional accumulated gradients, scaler metadata, and FNV-1a corruption checksum.
 - [x] Unique same-directory temp-file + fsync + atomic rename; v1/v2 model-only/training-state loading remains supported; concurrent writer, corrupt/truncated, and failed-write preservation tests.
@@ -75,7 +76,7 @@ Snapshot: 2026-12-13 UTC; requested deadline is the weekend of 2026-12-26/27, ab
 
 | Priority | Remaining work to credible evidence | Estimate | Current state |
 |---|---|---:|---|
-| 1. CPU correctness | Audit ops/training/checkpoint transactional behavior, run sanitizers and full suite | 8–16 h | Full CPU suite/build/benchmarks/example passed after the model-specific test: 21/21 binaries, 18,609 checks |
+| 1. CPU correctness | Audit ops/training/checkpoint transactional behavior, run sanitizers and full suite | 8–16 h | Full CPU suite/build/benchmarks/example passed after the model-specific test: 22/22 binaries, 18,641 checks |
 | 2. Split-run equivalence | Model + optimizer + scheduler/data cursor + required identity; interruption and mismatch tests | 4–12 h | Deterministic fixed-data TransformerLite+AdamW v3 split run now matches exactly; generic caller-owned RNG/data remains a boundary |
 | 3. Language quality | Corpus/license/data controls, proper train/validation/test, baseline/post-training perplexity and repeatable generation | 16–32 h | Tiny project-text character-level CE/generation smoke exists; output is weak and not an independent benchmark |
 | 4. CUDA training path | Device Tensor/storage, dispatch, backward/autograd, optimizer, full-state checkpoint integration and tests | 80–160 h | Not implemented; existing files are low-level CUDA prototypes only |

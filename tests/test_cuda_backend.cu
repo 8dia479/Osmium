@@ -1,4 +1,5 @@
 #include "../backend/cuda/cuda_kernels.hpp"
+#include "../backend/cuda/cuda_reference.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -92,7 +93,8 @@ int main(){
         upload(dq,hq,sizeof(hq));upload(dk,hk,sizeof(hk));upload(dv,hv,sizeof(hv));
         attention_forward(static_cast<float*>(dq),static_cast<float*>(dk),static_cast<float*>(dv),static_cast<float*>(do_),1,1,seq,dim);
         download(hout,do_,sizeof(hout));
-        for(std::size_t i=0;i<seq;++i){float scores[3],mx=-1e30f;for(std::size_t j=0;j<seq;++j){scores[j]=0;for(std::size_t d=0;d<dim;++d)scores[j]+=hq[i*dim+d]*hk[j*dim+d];scores[j]/=std::sqrt(float(dim));mx=std::max(mx,scores[j]);}float den=0;for(float z:scores)den+=std::exp(z-mx);for(std::size_t d=0;d<dim;++d){float ref=0;for(std::size_t j=0;j<seq;++j)ref+=std::exp(scores[j]-mx)/den*hv[j*dim+d];require(near(hout[i*dim+d],ref),"attention mismatch");}}
+        const auto cpu_reference=osmium::cuda_backend::reference::attention_forward(hq,hk,hv,1,1,seq,dim);
+        for(std::size_t i=0;i<cpu_reference.size();++i)require(near(hout[i],cpu_reference[i]),"attention mismatch");
         deallocate(dq);deallocate(dk);deallocate(dv);deallocate(do_);
         std::cout<<"PASS: CUDA allocation/copy, elementwise, unary, reduction, matmul, softmax, CE, RMSNorm, embedding, reference attention.\n";
         return 0;

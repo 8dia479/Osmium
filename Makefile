@@ -30,7 +30,7 @@ BENCH_SRCS := $(wildcard benchmarks/*.cpp)
 BENCH_BINS := $(BENCH_SRCS:benchmarks/%.cpp=$(BIN_DIR)/%)
 DEPS := $(DEPFILES) $(BIN_DIR)/osmium_train_tiny.d $(TEST_BINS:%=%.d) $(EXAMPLE_BINS:%=%.d) $(BENCH_BINS:%=%.d)
 
-.PHONY: all dirs clean test examples benchmarks cuda cuda-test cuda-probe cuda-bench
+.PHONY: all dirs clean test examples benchmarks cuda cuda-test cuda-probe cuda-bench cuda-validate
 
 all: dirs $(BIN_DIR)/osmium_train_tiny $(TEST_BINS)
 
@@ -67,8 +67,8 @@ $(OBJ_DIR)/cuda/cuda_kernels.o: backend/cuda/cuda_kernels.cu backend/cuda/cuda_k
 	@mkdir -p $(dir $@)
 	$(NVCC) -std=c++17 -O2 -I. -c $< -o $@
 
-$(BIN_DIR)/test_cuda_backend: tests/test_cuda_backend.cu $(OBJ_DIR)/cuda/cuda_kernels.o $(OBJ_DIR)/core/backend.o | dirs
-	$(NVCC) -std=c++17 -O2 -I. $^ -o $@
+$(BIN_DIR)/test_cuda_backend: tests/test_cuda_backend.cu backend/cuda/cuda_reference.hpp $(OBJ_DIR)/cuda/cuda_kernels.o $(OBJ_DIR)/core/backend.o | dirs
+	$(NVCC) -std=c++17 -O2 -I. tests/test_cuda_backend.cu $(OBJ_DIR)/cuda/cuda_kernels.o $(OBJ_DIR)/core/backend.o -o $@
 
 $(BIN_DIR)/cuda_probe: backend/cuda/cuda_probe.cu | dirs
 	$(NVCC) -std=c++17 -O2 $< -o $@
@@ -86,6 +86,10 @@ cuda-probe: $(BIN_DIR)/cuda_probe
 
 cuda-bench: $(BIN_DIR)/bench_cuda
 	$<
+
+# Compile the low-level CUDA tools and, if a device is detected, run parity and microbenchmarks.
+cuda-validate:
+	./scripts/cuda_validate.sh
 
 test: all
 	@set -e; \

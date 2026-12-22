@@ -19,12 +19,13 @@ make -j2 benchmarks
 make -j2 build/bin/train_streaming
 ```
 
-Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && make -j2 build/bin/train_transformer_streaming && python3 -m py_compile benchmarks/estimate_training.py benchmarks/estimate_transformer_memory.py && git diff --check` — passed: **21/21 test binaries, 18,609 checks, zero failures**. Benchmarks and streaming example built; Python estimator syntax checks passed. `make cuda` was attempted separately and failed because `nvcc` is absent, so no CUDA compilation or GPU result is claimed.
+Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make test && make -j2 benchmarks && make -j2 build/bin/train_transformer_streaming && python3 -m py_compile benchmarks/estimate_training.py benchmarks/estimate_transformer_memory.py && git diff --check` — passed: **22/22 test binaries, 18,641 checks, zero failures**. Benchmarks and streaming example built; Python estimator syntax checks and `bash -n` for GPU helper scripts passed. `make cuda` and `scripts/cuda_validate.sh` were attempted separately; both correctly report missing `nvcc`, so no CUDA compilation or GPU result is claimed.
 
 | Suite | Tests | Checks |
 |---|---:|---:|
 | test_attention | 3/3 | 48 |
 | test_autograd | 6/6 | 37 |
+| test_cuda_reference | 3/3 | 14 |
 | test_checkpoint | 12/12 | 1,330 |
 | test_checkpointing | 3/3 | 42 |
 | test_data | 2/2 | 8 |
@@ -39,13 +40,15 @@ Results: latest full CPU verification on 2026-12-13 — `make -j2 all && make te
 | test_quant | 7/7 | 31 |
 | test_safetensors | 7/7 | 148 |
 | test_streaming_loader | 2/2 | 14,871 |
-| test_tensor | 6/6 | 27 |
+| test_tensor | 7/7 | 45 |
 | test_trainer | 7/7 | 89 |
 | test_training | 5/5 | 1,052 |
 | test_training_utils | 3/3 | 208 |
 | test_transformer | 7/7 | 234 |
 
 TransformerLite v3 split-run coverage uses activation recomputation, fixed sequence order and AdamW: a six-update uninterrupted run is compared to a three-update checkpoint plus fresh-model/optimizer restore and three further updates. The test verifies v3 cursor/global step, exact serialized AdamW state, every final parameter and logits; this deterministic fixture matches exactly. The complete 7-test TransformerLite suite also passed an AddressSanitizer build (`ASAN_OPTIONS=abort_on_error=1:detect_leaks=0`) with no invalid-access report. It does not establish exact replay for arbitrary caller-controlled sampler/RNG/backend state.
+
+`test_tensor` additionally verifies that MemoryManager reset preserves live bytes/allocations as the new peak baseline, does not underflow when pre-reset storage is freed later, and does not count zero-sized tensor storage. This suite passed an AddressSanitizer build (`ASAN_OPTIONS=abort_on_error=1:detect_leaks=0`) with 7/7 tests and no invalid-access report.
 
 Checkpoint-specific coverage also includes v1/v2 compatibility, v3 scheduler/optimizer/model/data/RNG/scaler-state round trip, partial accumulated gradients, deterministic AdamW and SGD split-run equivalence, parameter-order mismatch rejection, dataset/order/config requirements rejected before parameter mutation, concurrent writers leaving one complete checkpoint, checksum corruption, truncation, failed replacement preserving the prior target, and a leftover partial `.tmp` file that does not replace the committed target. Writers use unique same-directory `mkstemp` files before atomic rename. `Trainer` tests also perform a split run with deliberately different optimizer/scheduler constructor settings, load checkpoint state under matching external identity requirements, resume from `next_step_index()`, and match uninterrupted parameters exactly.
 
@@ -55,7 +58,7 @@ Built `make -j2 build/bin/train_transformer_streaming`, then ran two separate in
 
 ## Small held-out language-model smoke (CPU only)
 
-`train_transformer_streaming` now reports contiguous-tail validation CE before/after training, a greedy continuation from a validation-tail prompt, training-only wall time/tokens/s, peak process RSS and tracked Tensor bytes. Reproduction and exact outputs are in `BENCHMARK.md`. On concatenated local README/engine/roadmap text (16,415 bytes), tiny char-level TransformerLite validation CE changed 4.97745 → 3.27792 over 120 updates/3,840 tokens; generated text remained garbled. This is a local smoke/evaluation harness, not an independent language-quality benchmark or target-quality result.
+`train_transformer_streaming` reports contiguous-tail validation CE before/after training, a greedy continuation from a validation-tail prompt, update-only and loop timings/throughput, peak process RSS and tracked Tensor bytes. Reproduction and exact outputs are in `BENCHMARK.md`. On concatenated local README/engine/roadmap text (16,415 bytes), tiny char-level TransformerLite validation CE changed 4.97745 → 3.27792 over 120 updates/3,840 tokens; update-only throughput was 3,672 tok/s and loop throughput including periodic evaluation/checkpointing was 2,053 tok/s. Generated text remained garbled. This is a local smoke/evaluation harness, not an independent language-quality benchmark or target-quality result.
 
 ## CUDA verification status
 
