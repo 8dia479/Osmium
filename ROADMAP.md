@@ -112,3 +112,23 @@ Required external resources before GPU stages:
 7. Only after stable benchmarking, add a self-optimization harness for bounded candidate selection and rollback. Automatic kernel generation is not a current milestone deliverable.
 
 The RTX 3060 1B one-hour objective remains **unverified, with low likelihood by this deadline** given the current single-CPU environment and required CUDA integration effort. The estimate is not a declaration that work is complete; GPU-dependent stages remain blocked pending hardware/toolchain access.
+
+## CPU-server-only scope through the requested weekend
+
+No RTX 3060 access is assumed or requested for this plan. From the 2026-12-13 planning date to Dec 26/27, about 9–10 conventional workdays (72–80 h at eight hours/day) remain.
+
+| CPU-only work that can proceed | Remaining estimate | Exit evidence |
+|---|---:|---|
+| Broader CPU operator/training/checkpoint audit, full sanitizers and edge cases | 6–12 h | Full CPU suite passes; TransformerLite and Tensor ASan suites pass; broad randomized/operator audit remains |
+| Memory accounting and CPU allocation/temporary profiling | 2–6 h | Live/peak reset edge and zero-size accounting tests pass; broader RSS vs. tracked-byte profiling remains |
+| Activation-recompute CPU time/memory policy and checkpoint boundary tests | 6–12 h | Gradient parity and small CPU sweep exist; repeated shapes/variance and policy work remain |
+| Checkpoint application-state and interrupted/resumed training cases | 4–8 h | Fixed-fixture exact split run and corpus mismatch rejection exist; broader application-state cases remain |
+| Text-quality evaluation harness and stronger local held-out evaluation | 12–20 h | Baseline/post CE and generation smoke exist; corpus quality, cleaner holdout and repeatability remain |
+| CPU references for low-level CUDA semantics and future-host automation | 1–3 h | CPU attention oracle and future-host scripts exist; only CPU/static checks possible here |
+| Documentation/reproducibility handoff | 1–2 h | Required docs synchronized; final review and runbook polish remain |
+
+This is **32–63 focused hours** from the current state. A realistic weekend target is a 32–55 hour subset: finish correctness/sanitizer coverage, improve checkpoint and memory edge cases, gather repeated CPU recompute/throughput baselines, and strengthen the available text evaluation harness. The upper end has limited contingency within about 72–80 conventional work hours. Scope should be cut before test validity or measurement honesty. We should not use the CPU-only deadline to imply the CUDA stages are complete.
+
+## GPU-dependent follow-up (deferred, no hardware request)
+
+The following remain separately blocked by current code/toolchain/device state, not part of the CPU-only weekend promise: CUDA compilation/runtime validation, device Tensor/autograd/optimizer integration, mixed-precision training, device allocator and stream lifetime correctness, GPU checkpoint continuation, model-scale VRAM sweeps, utilization/throughput measurement, and actual 10M→1B RTX 3060 quality/stability scaling. `make cuda-validate` and `scripts/gpu_run_capture.sh` are prepared for a future environment but correctly refuse or report no execution when required tools/devices are absent. CUDA compilation is currently **not performed**, GPU tests are **not run**, and there is no CUDA training implementation to benchmark.

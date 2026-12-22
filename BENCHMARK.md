@@ -10,7 +10,7 @@
 
 ## CPU correctness and checkpoint evidence
 
-Reproduce the repository suite with `make -j2 all && make test`. Latest full CPU run after the TransformerLite v3 test and evaluation-harness changes: **22/22 binaries passed, 18,641 checks**. The targeted TransformerLite suite is 7/7 tests, 234 checks.
+Reproduce the repository suite with `make -j2 all && make test`. Latest full CPU run after the memory-tracker fix, CUDA CPU-reference test, TransformerLite v3 split-run test and evaluation-harness changes: **22/22 binaries passed, 18,641 checks**. The targeted TransformerLite suite is 7/7 tests, 234 checks.
 
 The new `transformer_lite_v3_split_run_restores_model_and_adamw_exactly` test uses a fixed six-example token sequence, two-layer CPU TransformerLite with activation recomputation, AdamW, and v3 checkpoint save/load after update 3. It checks restored cursor/global step, full serialized optimizer state, every final parameter, and final logits. **All matched exactly (maximum parameter difference 0.0) for this deterministic fixture.** It does not establish exact replay for randomized sampling, external data sources, CUDA/scaler state or arbitrary application state.
 
